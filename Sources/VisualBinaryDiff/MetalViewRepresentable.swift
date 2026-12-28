@@ -7,9 +7,7 @@ final class InteractiveMTKView: MTKView {
     var handleScroll: ((_ deltaY: Double, _ precise: Bool, _ zoomModifier: Bool, _ anchorFraction: Double) -> Void)?
     var handleMagnify: ((_ magnification: Double, _ anchorFraction: Double) -> Void)?
     var onDrop: ((_ side: Side, _ urls: [URL]) -> Void)?
-    var onHover: ((Double?) -> Void)?
     var paneSide: Side?
-    private var hoverTrackingArea: NSTrackingArea?
 
     override init(frame frameRect: CGRect, device: MTLDevice?) {
         super.init(frame: frameRect, device: device)
@@ -23,32 +21,6 @@ final class InteractiveMTKView: MTKView {
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        window?.acceptsMouseMovedEvents = true
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = hoverTrackingArea {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(rect: .zero,
-                                  options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                  owner: self,
-                                  userInfo: nil)
-        addTrackingArea(area)
-        hoverTrackingArea = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        onHover?(anchorFraction(for: event))
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        onHover?(nil)
-    }
 
     private func anchorFraction(for event: NSEvent) -> Double {
         let point = convert(event.locationInWindow, from: nil)
@@ -141,9 +113,6 @@ struct MetalViewRepresentable: NSViewRepresentable {
         view.delegate = renderer
         view.paneSide = side
         view.onDrop = onDrop
-        view.onHover = { [weak coordinator] fraction in
-            coordinator?.hoverFraction = fraction
-        }
 
         view.handleScroll = { [weak coordinator, weak view] deltaY, precise, zoomModifier, fraction in
             guard let coordinator = coordinator, let view = view else { return }

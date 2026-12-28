@@ -25,10 +25,6 @@ public final class RenderCoordinator {
     /// Blocks present only in the larger file.
     public var diffAdditionalBlocks: Int = 0
 
-    /// Vertical pointer position over the canvas (0 = top, 1 = bottom) for the
-    /// contextual byte readout, or nil when the pointer is outside the canvas.
-    public var hoverFraction: Double?
-
     public var maxSize: Int64 {
         max(left?.size ?? 0, right?.size ?? 0)
     }

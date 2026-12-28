@@ -58,7 +58,6 @@ final class ViewModel: ObservableObject {
     @Published private(set) var canResetView = false
     @Published private(set) var hasFiles = false
     @Published private(set) var canSwap = false
-    @Published private(set) var contextText = ""
 
     let coordinator = RenderCoordinator()
     private let readCoordinator = ReadCoordinator()
@@ -69,9 +68,6 @@ final class ViewModel: ObservableObject {
     private var timer: Timer?
     private var relationCacheKey: String?
     private var relationCacheValue: FileRelation?
-    private let hoverQueue = DispatchQueue(label: "vbd.hover.read", qos: .userInitiated)
-    private var hoverGeneration = 0
-    private var lastHoverKey = ""
 
     init() {
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -200,55 +196,6 @@ final class ViewModel: ObservableObject {
         let swapPossible = leftSession != nil && rightSession != nil
         if canSwap != swapPossible { canSwap = swapPossible }
 
-        updateContextText(left: leftSession, right: rightSession)
-    }
-
-    // MARK: - Contextual byte information
-
-    private func baseContextText() -> String {
-        guard leftSession != nil || rightSession != nil, coordinator.maxSize > 0 else { return "" }
-        if coordinator.zoom <= 1.0001 {
-            return "64 KiB blocks"
-        }
-        let size = coordinator.maxSize
-        let visible = Double(size) / coordinator.zoom
-        let start = max(0, Int64(floor(coordinator.scrollByte)))
-        let end = min(size - 1, start + Int64(floor(visible)))
-        return String(format: "0x%08llX–0x%08llX", UInt64(start), UInt64(max(start, end)))
-    }
-
-    private func updateContextText(left: FileSession?, right: FileSession?) {
-        guard let fraction = coordinator.hoverFraction, coordinator.maxSize > 0 else {
-            lastHoverKey = ""
-            hoverGeneration += 1
-            let base = baseContextText()
-            if contextText != base { contextText = base }
-            return
-        }
-        let size = Double(coordinator.maxSize)
-        let clampedFraction = min(max(fraction, 0), 1)
-        let world = coordinator.scrollByte + clampedFraction * size / coordinator.zoom
-        let offset = min(coordinator.maxSize - 1, max(0, Int64(floor(world))))
-        let key = "\(left?.id.uuidString ?? "-")|\(right?.id.uuidString ?? "-")|\(offset)"
-        guard key != lastHoverKey else { return }
-        lastHoverKey = key
-        hoverGeneration += 1
-        let generation = hoverGeneration
-        hoverQueue.async {
-            func hexByte(_ session: FileSession?) -> String {
-                guard let session = session,
-                      offset >= 0, offset < session.size,
-                      let map = session.mappedBytes()?.pointer else { return "—" }
-                return String(format: "%02X", map.load(fromByteOffset: Int(offset), as: UInt8.self))
-            }
-            let leftByte = hexByte(left)
-            let rightByte = hexByte(right)
-            let text = String(format: "0x%08llX  L %@  R %@", UInt64(offset), leftByte, rightByte)
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.hoverGeneration == generation else { return }
-                if self.contextText != text { self.contextText = text }
-            }
-        }
     }
 
     static func fileKind(for url: URL) -> String {

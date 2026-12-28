@@ -32,8 +32,7 @@ struct ContentView: View {
 
             StatusBarView(statusText: viewModel.statusText,
                           leftSpeed: viewModel.leftSpeedText,
-                          rightSpeed: viewModel.rightSpeedText,
-                          contextText: viewModel.contextText)
+                          rightSpeed: viewModel.rightSpeedText)
                 .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, 7)
                 .background(Color(nsColor: .windowBackgroundColor))
@@ -292,7 +291,6 @@ private struct StatusBarView: View {
     let statusText: String
     let leftSpeed: String
     let rightSpeed: String
-    let contextText: String
 
     var body: some View {
         HStack(spacing: 10) {
@@ -304,14 +302,6 @@ private struct StatusBarView: View {
                 .help(statusText)
 
             Spacer(minLength: 8)
-
-            if !contextText.isEmpty {
-                Text(contextText)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help("Pointer offset and left/right byte at that offset")
-            }
 
             if leftSpeed != "—" || rightSpeed != "—" {
                 SpeedPill(label: "L", speed: leftSpeed)
