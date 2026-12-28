@@ -66,8 +66,10 @@ final class ViewModel: ObservableObject {
     private var leftOpenError: String?
     private var rightOpenError: String?
     private var timer: Timer?
+    private let relationQueue = DispatchQueue(label: "vbd.file.relation", qos: .userInitiated)
     private var relationCacheKey: String?
     private var relationCacheValue: FileRelation?
+    private var relationPendingKey: String?
 
     init() {
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -95,6 +97,7 @@ final class ViewModel: ObservableObject {
     func open(url: URL, side: Side) {
         relationCacheKey = nil
         relationCacheValue = nil
+        relationPendingKey = nil
         let old = side == .left ? leftSession : rightSession
         old?.cancel()
         if side == .left {
@@ -219,6 +222,7 @@ final class ViewModel: ObservableObject {
         rightOpenError = nil
         relationCacheKey = nil
         relationCacheValue = nil
+        relationPendingKey = nil
         coordinator.setSession(nil, side: .left)
         coordinator.setSession(nil, side: .right)
         open(url: rightURL, side: .left)
@@ -253,16 +257,28 @@ final class ViewModel: ObservableObject {
         return Format.speed(info.speedBytesPerSecond)
     }
 
-    /// Exact file relation, computed once after both files complete. The
-    /// comparison is pure file content and does not change while the same two
-    /// sessions are open.
+    /// Exact file relation, computed once after both files complete on a
+    /// background queue. Comparing a partial final block may need to re-read
+    /// data from disk, so this must never run on the main thread.
     private func cachedRelation(left: FileSession, right: FileSession) -> FileRelation? {
         let key = left.id.uuidString + "|" + right.id.uuidString
         if relationCacheKey == key { return relationCacheValue }
-        guard let value = FileComparer.relation(left: left, right: right) else { return nil }
-        relationCacheKey = key
-        relationCacheValue = value
-        return value
+        if relationPendingKey != key {
+            relationPendingKey = key
+            relationQueue.async { [weak self] in
+                let value = FileComparer.relation(left: left, right: right)
+                DispatchQueue.main.async {
+                    guard let self = self, self.relationPendingKey == key else { return }
+                    self.relationPendingKey = nil
+                    if let value = value {
+                        self.relationCacheKey = key
+                        self.relationCacheValue = value
+                        self.refresh()
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     private func completionSummary() -> String {
@@ -320,6 +336,9 @@ final class ViewModel: ObservableObject {
                     case .different:
                         return completionSummary()
                     }
+                }
+                if coordinator.diffCount == 0 {
+                    return "Done — files are identical"
                 }
                 return completionSummary()
             }

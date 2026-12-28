@@ -135,7 +135,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
         super.init()
         detailEngine = DetailEngine { [weak self] result in
-            self?.receiveDetail(result)
+            self?.makeTexturesAndDeliver(result)
         }
     }
 
@@ -386,7 +386,22 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let bytesPerPixel: Double = maxSize > 0
             ? Double(maxSize) / (Double(drawableHeight) * zoom)
             : Double.greatestFiniteMagnitude
-        let detailMode = maxSize > 0 && bytesPerPixel < Double(BlockStore.blockSize)
+        // Byte-level rendering memory-maps and reads the actual files. Do not
+        // run it while any file is still being read: on a slow external disk
+        // those random reads would compete with the sequential reader (and the
+        // overview map already shows the blocks that are ready). The overview
+        // shader also handles sub-block rows as a stretched block fallback.
+        let detailAllowed: Bool
+        if let left = coordinator.left, let right = coordinator.right {
+            detailAllowed = left.stateValue() == .complete && right.stateValue() == .complete
+        } else if let single = coordinator.left ?? coordinator.right {
+            detailAllowed = single.stateValue() == .complete
+        } else {
+            detailAllowed = false
+        }
+        let detailMode = maxSize > 0
+            && bytesPerPixel < Double(BlockStore.blockSize)
+            && detailAllowed
 
         if detailMode {
             prepareDetail(coordinator: coordinator,
@@ -525,17 +540,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                     right: right,
                                     renderLeft: renderLeft,
                                     renderRight: renderRight)
-        let estimatedVisibleBytes = Double(height) * bytesPerPixel
-        if estimatedVisibleBytes <= 4_000_000 {
-            let result = renderDetail(request)
-            receiveDetail(result)
-        } else {
-            detailEngine?.submit(request)
-        }
+        // Always render byte-level detail off the main thread. Small renders
+        // are cheap on a worker, but running them inline here would block the
+        // GUI on memory-mapped reads from a slow disk.
+        detailEngine?.submit(request)
     }
 
-    private func receiveDetail(_ result: DetailResult) {
-        guard result.generation == detailGeneration, result.signature == detailSignature else { return }
+    /// Runs on the detail worker queue: allocate GPU textures and upload the
+    /// pixels off the main thread, then hand the finished textures to the main
+    /// thread for presentation.
+    private func makeTexturesAndDeliver(_ result: DetailResult) {
         guard result.width > 0, result.height > 0 else { return }
 
         func makeTexture(_ pixels: [UInt8]) -> MTLTexture? {
@@ -555,18 +569,38 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             }
             return texture
         }
-        var leftTex = detailLeftTexture
-        var rightTex = detailRightTexture
+
+        let leftTexture: MTLTexture?
+        let rightTexture: MTLTexture?
         if !result.leftPixels.isEmpty {
             guard let texture = makeTexture(result.leftPixels) else { return }
-            leftTex = texture
+            leftTexture = texture
+        } else {
+            leftTexture = nil
         }
         if !result.rightPixels.isEmpty {
             guard let texture = makeTexture(result.rightPixels) else { return }
-            rightTex = texture
+            rightTexture = texture
+        } else {
+            rightTexture = nil
         }
-        detailLeftTexture = leftTex
-        detailRightTexture = rightTex
+        DispatchQueue.main.async { [weak self] in
+            self?.applyDetailTextures(result: result,
+                                      leftTexture: leftTexture,
+                                      rightTexture: rightTexture)
+        }
+    }
+
+    private func applyDetailTextures(result: DetailResult,
+                                     leftTexture: MTLTexture?,
+                                     rightTexture: MTLTexture?) {
+        guard result.generation == detailGeneration, result.signature == detailSignature else { return }
+        if let leftTexture = leftTexture {
+            detailLeftTexture = leftTexture
+        }
+        if let rightTexture = rightTexture {
+            detailRightTexture = rightTexture
+        }
         detailTexturesSignature = result.signature
     }
 }

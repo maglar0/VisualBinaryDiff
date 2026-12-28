@@ -3,7 +3,8 @@ import VBDCore
 
 /// Background worker for the expensive byte-level renders. Requests are
 /// coalesced: while one render is running, only the most recent pending request
-/// is kept. Results are delivered on the main thread.
+/// is kept. Results are delivered on the worker queue; callers that touch UI
+/// state must hop to the main thread themselves.
 final class DetailEngine {
     private let lock = NSLock()
     private var pending: DetailRequest?
@@ -40,9 +41,7 @@ final class DetailEngine {
             lock.unlock()
 
             let result = renderDetail(request)
-            DispatchQueue.main.async { [weak self] in
-                self?.completion(result)
-            }
+            completion(result)
         }
     }
 }
