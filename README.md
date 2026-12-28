@@ -30,7 +30,7 @@ You can also open two files directly from the command line (useful for scripts):
 - **Zoom:** pinch with two fingers on the trackpad, or hold **⌘** (or **Option**) while scrolling the mouse wheel / trackpad. Zoom is anchored under the pointer. You cannot zoom out past the larger file filling the canvas height.
 - **Pan:** scroll normally while zoomed in. The smaller file stays top-aligned and proportional, so equal block offsets line up horizontally.
 - **Copy / drag:** each file header shows its name, full SHA-256, and size in bytes plus a human-readable unit. Drag the filename to drag out the full path; drag the SHA-256 value to drag out the hash. Both copy buttons and the right-click **Copy** menu copy the full value.
-- **Reading state:** the column borders are grey while reading and switch to black when the full file hash and all blocks are ready (red on error). The canvas fills in incrementally, and the bottom status bar shows live read speeds (average of the last 10 seconds) and the overall state / differing block count.
+- **Reading state:** the column borders are grey while reading and switch to black when the full file hash and all blocks are ready (red on error). The canvas fills in incrementally, and the bottom status bar shows live read speeds (average of the last 10 seconds) and the overall state / differing block count. When both files finish, the status distinguishes identical files from the case where the smaller file matches every byte at the start of the larger file (the smaller file’s final partial block is compared byte-for-byte against the corresponding block in the larger file), reporting how many extra bytes the larger file has.
 
 ## Implementation notes
 

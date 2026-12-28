@@ -58,6 +58,8 @@ final class ViewModel: ObservableObject {
     private var leftOpenError: String?
     private var rightOpenError: String?
     private var timer: Timer?
+    private var relationCacheKey: String?
+    private var relationCacheValue: FileRelation?
 
     init() {
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -93,6 +95,8 @@ final class ViewModel: ObservableObject {
     }
 
     func open(url: URL, side: Side) {
+        relationCacheKey = nil
+        relationCacheValue = nil
         let old = side == .left ? leftSession : rightSession
         old?.cancel()
         if side == .left {
@@ -180,6 +184,18 @@ final class ViewModel: ObservableObject {
         return Format.speed(info.speedBytesPerSecond)
     }
 
+    /// Exact file relation, computed once after both files complete. The
+    /// comparison is pure file content and does not change while the same two
+    /// sessions are open.
+    private func cachedRelation(left: FileSession, right: FileSession) -> FileRelation? {
+        let key = left.id.uuidString + "|" + right.id.uuidString
+        if relationCacheKey == key { return relationCacheValue }
+        guard let value = FileComparer.relation(left: left, right: right) else { return nil }
+        relationCacheKey = key
+        relationCacheValue = value
+        return value
+    }
+
     private func statusText(left: SessionInfo?, right: SessionInfo?, leftError: String?, rightError: String?) -> String {
         let lMessage = leftError ?? left?.errorMessage
         let rMessage = rightError ?? right?.errorMessage
@@ -205,7 +221,23 @@ final class ViewModel: ObservableObject {
         let lComplete = left.map { $0.state == .complete } ?? false
         let rComplete = right.map { $0.state == .complete } ?? false
         if lComplete && rComplete {
-            if left != nil && right != nil {
+            if let leftSession = leftSession, let rightSession = rightSession {
+                if let relation = cachedRelation(left: leftSession, right: rightSession) {
+                    switch relation {
+                    case .identical:
+                        return "Done — files are identical"
+                    case let .prefixMatch(extraBytes):
+                        let largerSide = leftSession.size > rightSession.size ? "left" : "right"
+                        return "Done — identical for all bytes of the smaller file; \(largerSide) is \(Format.humanBytes(extraBytes)) larger"
+                    case .different:
+                        let count = coordinator.diffCount
+                        if count == 0 {
+                            return "Done — files differ"
+                        }
+                        let unit = count == 1 ? "64 KiB block" : "64 KiB blocks"
+                        return "Done — \(Format.bytes(Int64(count))) differing \(unit)"
+                    }
+                }
                 let count = coordinator.diffCount
                 if count == 0 {
                     return "Done — files are identical"
