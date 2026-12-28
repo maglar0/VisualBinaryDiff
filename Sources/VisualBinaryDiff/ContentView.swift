@@ -35,11 +35,13 @@ struct ContentView: View {
                 FileHeaderView(side: .left,
                                info: viewModel.leftInfo,
                                onOpen: { viewModel.openPanel(side: .left) },
-                               onDrop: { viewModel.handleDrop(side: .left, urls: $0) })
+                               onDrop: { viewModel.handleDrop(side: .left, urls: $0) },
+                               onCompareHash: { viewModel.compareHashWithClipboard(side: .left) })
                 FileHeaderView(side: .right,
                                info: viewModel.rightInfo,
                                onOpen: { viewModel.openPanel(side: .right) },
-                               onDrop: { viewModel.handleDrop(side: .right, urls: $0) })
+                               onDrop: { viewModel.handleDrop(side: .right, urls: $0) },
+                               onCompareHash: { viewModel.compareHashWithClipboard(side: .right) })
             }
             .padding(.horizontal, horizontalPadding)
             .padding(.top, 14)
@@ -117,6 +119,7 @@ private struct FileHeaderView: View {
     let info: FileDisplayInfo
     let onOpen: () -> Void
     let onDrop: ([URL]) -> Void
+    let onCompareHash: () -> Void
     @State private var isTargeted = false
 
     private var title: String {
@@ -179,7 +182,9 @@ private struct FileHeaderView: View {
                                       dragValue: hash,
                                       fontSize: 11,
                                       weight: .regular,
-                                      monospaced: true)
+                                      monospaced: true,
+                                      onDoubleClick: onCompareHash,
+                                      toolTip: "Double-click to compare with the clipboard")
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .frame(height: 15)
                         CopyButton(value: hash, help: "Copy SHA-256 hash")

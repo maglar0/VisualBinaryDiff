@@ -127,6 +127,17 @@ final class ViewModel: ObservableObject {
         refresh()
     }
 
+    /// Called when the SHA-256 text in a file header is double-clicked.
+    /// Opens a comparison window only if the clipboard contains a SHA-256-like
+    /// hex string after whitespace is removed.
+    func compareHashWithClipboard(side: Side) {
+        guard let session = side == .left ? leftSession : rightSession,
+              let fileHash = session.snapshot().sha256Hex else { return }
+        guard let text = NSPasteboard.general.string(forType: .string),
+              let clipboardHash = HashText.normalizedClipboardHash(text) else { return }
+        HashComparisonWindowManager.shared.show(fileHash: fileHash, clipboardHash: clipboardHash)
+    }
+
     func handleDrop(side: Side, urls: [URL]) {
         guard !urls.isEmpty else { return }
         if urls.count >= 2 {

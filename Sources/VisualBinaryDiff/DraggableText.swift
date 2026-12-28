@@ -5,6 +5,7 @@ import SwiftUI
 /// (used for the full path and the SHA-256 hash).
 final class DraggableTextField: NSTextField, NSDraggingSource {
     var dragValue: String = ""
+    var onDoubleClick: (() -> Void)?
 
     @objc private func copyValue() {
         let pasteboard = NSPasteboard.general
@@ -20,6 +21,10 @@ final class DraggableTextField: NSTextField, NSDraggingSource {
         return menu
     }
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount >= 2, let onDoubleClick = onDoubleClick {
+            onDoubleClick()
+            return
+        }
         // Track the drag ourselves instead of handing mouseDown to
         // NSTextField: a selectable text field starts its field editor and
         // would drag the displayed (truncated) basename rather than the full
@@ -72,6 +77,8 @@ struct DraggableText: NSViewRepresentable {
     var weight: NSFont.Weight = .regular
     var monospaced: Bool = false
     var alignment: NSTextAlignment = .left
+    var onDoubleClick: (() -> Void)? = nil
+    var toolTip: String? = nil
 
     func makeNSView(context: Context) -> DraggableTextField {
         let field = DraggableTextField(frame: .zero)
@@ -100,7 +107,8 @@ struct DraggableText: NSViewRepresentable {
             : NSFont.systemFont(ofSize: fontSize, weight: weight)
         view.textColor = NSColor.labelColor
         view.alignment = alignment
-        view.toolTip = dragValue
+        view.onDoubleClick = onDoubleClick
+        view.toolTip = toolTip ?? dragValue
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: DraggableTextField, context: Context) -> CGSize? {
