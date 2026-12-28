@@ -15,15 +15,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct VisualBinaryDiffApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var viewModel = ViewModel()
 
     var body: some Scene {
         WindowGroup("Visual Binary Diff") {
-            ContentView()
+            ContentView(viewModel: viewModel)
         }
         .defaultSize(width: 1160, height: 840)
         .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified)
+        .windowResizability(.contentMinSize)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("Open Left…") {
+                    viewModel.openPanel(side: .left)
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Button("Open Right…") {
+                    viewModel.openPanel(side: .right)
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Swap Sides") {
+                    viewModel.swapSides()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(!viewModel.canSwap)
+            }
+
+            CommandMenu("View") {
+                Button("Zoom In") {
+                    viewModel.zoomIn()
+                }
+                .keyboardShortcut("=", modifiers: .command)
+                .disabled(!viewModel.hasFiles)
+
+                Button("Zoom Out") {
+                    viewModel.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(!viewModel.canResetView)
+
+                Divider()
+
+                Button("Zoom to Fit") {
+                    viewModel.resetView()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                .disabled(!viewModel.canResetView)
+            }
         }
     }
 }

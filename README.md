@@ -1,6 +1,6 @@
 # Visual Binary Diff
 
-A native macOS (Apple Silicon) visualizer for differences between binary files, including multi-GiB files. Each column shows a 256-column byte-value distribution heatmap of one file, with differing regions tinted red. Zooming in switches from the compact block/superblock view to the actual bytes of the files.
+A native macOS (Apple Silicon) visualizer for differences between binary files, including multi-GiB files. Each column shows a 256-column byte-value distribution heatmap of one file: matching data is neutral gray, changed data is muted red, and bytes that exist only in the larger file are blue. Bright red is reserved for errors. Zooming in switches from the compact block/superblock view to the actual bytes of the files.
 
 ## Build & run
 
@@ -18,12 +18,6 @@ swift build
 swift test
 ```
 
-You can also open two files directly from the command line (useful for scripts):
-
-```sh
-./VisualBinaryDiff.app/Contents/MacOS/VisualBinaryDiff /path/to/left.bin /path/to/right.bin
-```
-
 ## Using it
 
 - **Open files:** click **Open…** in either column, or drop one file onto either column. Drop two files at once onto either column to fill both (first becomes left, second right).
@@ -31,6 +25,7 @@ You can also open two files directly from the command line (useful for scripts):
 - **Pan:** scroll normally while zoomed in. The smaller file stays top-aligned and proportional, so equal block offsets line up horizontally.
 - **Copy / drag:** each file header shows its name, full SHA-256, and size in bytes plus a human-readable unit. Drag the filename to drag out the full path; drag the SHA-256 value to drag out the hash. Both copy buttons and the right-click **Copy** menu copy the full value.
 - **Compare with clipboard:** double-click a file’s SHA-256 hash. If the clipboard contains a 64-character hex SHA-256 (whitespace is ignored/removed), a small window shows the file hash and clipboard hash one over the other, coloring matching characters green and differing characters red (case-insensitive), with an **Identical** / **Different** status and an **OK** button.
+- **Native macOS behavior:** uses a native split view with a thin central divider, subtle horizontal separators, and flat edge-to-edge columns; follows the system light/dark appearance (including the canvas background and hash comparison window); uses a unified title bar/toolbar with labeled Open Left, Open Right, Swap, and Zoom to Fit actions; provides standard menu commands and shortcuts (⌘O, ⇧⌘O, ⇧⌘S, ⌘=, ⌘−, ⌘0); shows the file kind in each header; includes a Same/Changed/Additional legend in the quiet status bar; shows contextual byte information (pointer offset plus left/right byte, or the visible byte range when zoomed) in SF Mono; and remembers the main window’s frame across launches.
 - **Reading state:** the column borders are grey while reading and switch to black when the full file hash and all blocks are ready (red on error). The canvas fills in incrementally, and the bottom status bar shows live read speeds (average of the last 10 seconds) and the overall state / differing block count. When both files finish, the status distinguishes identical files from the case where the smaller file matches every byte at the start of the larger file (the smaller file’s final partial block is compared byte-for-byte against the corresponding block in the larger file), reporting how many extra bytes the larger file has.
 
 ## Implementation notes
@@ -41,8 +36,8 @@ You can also open two files directly from the command line (useful for scripts):
   - Reading pipeline: a reader fills pooled 64 KiB buffers, and three independent workers handle the full-file SHA-256 (serial, high QoS, in file order), per-block truncated SHA-256, and byte counting. A bounded pool provides backpressure and overlap between disk reads and CPU work.
   - `ReadCoordinator` identifies the whole backing disk for each file using `statfs` plus DiskArbitration (with `URLResourceValues` and removable/media metadata fallbacks — some external volumes report `volumeIsInternal = nil`). Two files read in parallel on different drives or on the same internal drive; two files on the same external drive alternate 64 MiB chunks, with only one reader issuing disk reads at a time.
 - **Rendering (`Sources/VisualBinaryDiff`)**
-  - Metal shader draws the overview directly from the count hierarchy and a prefix-sum of differing block hashes. Brightness is `230 * (1 - log2(1 + n) / 16)`. Red opacity is 30 % for one differing block in a line, rising to 85 % when all blocks in the line differ.
+  - Metal shader draws the overview directly from the count hierarchy and prefix-sums of changed and additional block hashes. Brightness is `230 * (1 - log2(1 + n) / 16)`. Changed blocks are marked with a luminance-preserving red tint mixed at 26–78 % strength: dark peaks stay dark and light areas become red, so the gray distribution pattern remains visible. Additional blocks (present only in the larger file) use a luminance-preserving blue tint at a lighter 12–32 % strength. Bright red is reserved for error states.
   - A base-8 hierarchy range query aggregates full blocks efficiently for each pixel line.
-  - When a block covers more than one pixel line (`bytesPerPixel < 65536`), a byte-level renderer memory-maps the files, builds a per-pixel-line histogram from the actual bytes, compares bytes at the same offsets, and produces textures for both panes (asynchronously for large visible ranges, coalescing stale requests). At maximum zoom one pixel line is one byte.
+  - When a block covers more than one pixel line (`bytesPerPixel < 65536`), a byte-level renderer memory-maps the files, builds a per-pixel-line histogram from the actual bytes, compares bytes at the same offsets, and produces the pane texture (asynchronously for large visible ranges, coalescing stale requests). Matching bytes stay neutral gray, differing bytes get a luminance-preserving red tint (26–78 %), and bytes beyond the shorter file get a lighter blue tint (12–32 %), so the underlying dark/light pattern stays visible. At maximum zoom one pixel line is one byte.
   - The differing-block prefix map first checks equal aligned superblocks via their "hash of hashes" to skip runs of equal leaves, then falls back to truncated block hashes.
 - **Tests** cover store layout, aggregation including saturation, hashing, the concurrent pipeline, read coordination/alternation, zoom/pan clamping, and byte-level detail rendering.

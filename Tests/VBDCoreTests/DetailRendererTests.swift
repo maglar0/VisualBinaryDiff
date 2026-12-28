@@ -34,7 +34,7 @@ final class DetailRendererTests: XCTestCase {
         XCTAssertEqual(Double(brightnessLookup[n]), expected, accuracy: 0.001)
     }
 
-    func testOnePixelLinePerByteShowsByteDotsAndRedDifferences() throws {
+    func testOnePixelLinePerByteShowsByteDotsAndMutedRedDifferences() throws {
         let leftBytes: [UInt8] = [0, 1, 2, 3, 4]
         let rightBytes: [UInt8] = [0, 1, 9, 3, 4]
         let leftURL = try makeFile(leftBytes, name: "left.bin")
@@ -76,17 +76,21 @@ final class DetailRendererTests: XCTestCase {
             XCTAssertEqual(dot.a, 255)
         }
 
-        // The differing row (byte 2 vs 9) is tinted red in both panes.
+        // The differing row (byte 2 vs 9) is red-tinted while its black byte
+        // dot remains black, preserving the pattern underneath the tint.
         for (pixels, value) in [(result.leftPixels, Int(leftBytes[2])), (result.rightPixels, Int(rightBytes[2]))] {
             let dotX = pixelForBin(value, width: width)
             let dot = pixel(pixels, width: width, x: dotX, y: 2)
-            XCTAssertGreaterThan(dot.r, dot.g * 3, "differing byte dot should be red-tinted")
-            XCTAssertGreaterThan(dot.r, dot.b * 3)
+            XCTAssertLessThanOrEqual(dot.r, 1, "dark dot should remain dark under the tint")
+            XCTAssertLessThanOrEqual(dot.g, 1)
+            XCTAssertLessThanOrEqual(dot.b, 1)
             let bgX = pixelForBin(value == 0 ? 100 : 0, width: width)
             let bg = pixel(pixels, width: width, x: bgX, y: 2)
+            XCTAssertEqual(bg.r, 230, "red channel of the gray background is preserved")
             XCTAssertGreaterThan(bg.r, bg.g, "differing line background should be red-tinted")
             XCTAssertGreaterThan(bg.r, bg.b)
             XCTAssertLessThan(bg.g, 230)
+            XCTAssertGreaterThan(bg.r - dot.r, 200, "pattern contrast should remain visible")
         }
     }
 
@@ -150,17 +154,27 @@ final class DetailRendererTests: XCTestCase {
         XCTAssertEqual(dot0.r, dot0again.r)
         XCTAssertEqual(dot0.g, dot0again.g)
 
-        // Byte 1 (rows 2 and 3) differs: 11 vs 99.
+        // Byte 1 (rows 2 and 3) differs: 11 vs 99. The dark dot stays dark
+        // while the row background is red-tinted.
         let diffRow = pixel(result.leftPixels, width: width, x: pixelForBin(11, width: width), y: 2)
-        XCTAssertGreaterThan(diffRow.r, diffRow.g * 3)
+        XCTAssertLessThanOrEqual(diffRow.r, 1)
+        let diffBg = pixel(result.leftPixels, width: width, x: pixelForBin(0, width: width), y: 2)
+        XCTAssertEqual(diffBg.r, 230)
+        XCTAssertGreaterThan(diffBg.r, diffBg.g)
+        XCTAssertGreaterThan(diffBg.r, diffBg.b)
 
         // Left file ends after 3 bytes: rows 6..9 have no data in the left pane.
         let missing = pixel(result.leftPixels, width: width, x: pixelForBin(13, width: width), y: 6)
         XCTAssertEqual(missing.r, 248)
         XCTAssertEqual(missing.g, 248)
         XCTAssertEqual(missing.b, 250)
-        // The right pane has data there and it is marked red because the left is missing.
+        // The right pane has extra data there: the dark dot stays dark while
+        // the row background is lightly blue-tinted.
         let rightExtra = pixel(result.rightPixels, width: width, x: pixelForBin(13, width: width), y: 6)
-        XCTAssertGreaterThan(rightExtra.r, rightExtra.g * 3)
+        XCTAssertLessThanOrEqual(rightExtra.b, 1)
+        let extraBg = pixel(result.rightPixels, width: width, x: pixelForBin(0, width: width), y: 6)
+        XCTAssertEqual(extraBg.b, 230, "blue channel of the gray background is preserved")
+        XCTAssertGreaterThan(extraBg.b, extraBg.g)
+        XCTAssertGreaterThan(extraBg.g, extraBg.r)
     }
 }

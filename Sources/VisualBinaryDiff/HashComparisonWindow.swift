@@ -2,13 +2,24 @@ import AppKit
 import SwiftUI
 import VBDCore
 
-private let hashEqualColor = Color(red: 0.02, green: 0.56, blue: 0.23)
-private let hashDifferentColor = Color(red: 0.85, green: 0.12, blue: 0.12)
-private let hashWindowBackground = Color(red: 242.0 / 255.0, green: 242.0 / 255.0, blue: 245.0 / 255.0)
+private extension Color {
+    static func hashMatch(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.25, green: 0.82, blue: 0.43)
+            : Color(red: 0.02, green: 0.56, blue: 0.23)
+    }
+
+    static func hashMismatch(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 1.00, green: 0.38, blue: 0.38)
+            : Color(red: 0.85, green: 0.12, blue: 0.12)
+    }
+}
 
 private struct HashCharacterRow: View {
     let text: String
     let other: String
+    @Environment(\.colorScheme) private var colorScheme
 
     private var characters: [Character] { Array(text) }
     private var otherCharacters: [Character] { Array(other) }
@@ -20,17 +31,17 @@ private struct HashCharacterRow: View {
                     && HashText.charactersMatch(characters[index], otherCharacters[index])
                 Text(String(characters[index]))
                     .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(equal ? hashEqualColor : hashDifferentColor)
+                    .foregroundStyle(equal ? Color.hashMatch(colorScheme) : Color.hashMismatch(colorScheme))
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Color.white)
+        .background(Color(nsColor: .textBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color.black.opacity(0.10), lineWidth: 1)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text)
@@ -41,6 +52,7 @@ struct HashComparisonView: View {
     let fileHash: String
     let clipboardHash: String
     let onOK: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     private var identical: Bool {
         HashText.hashesMatch(fileHash, clipboardHash)
@@ -54,30 +66,69 @@ struct HashComparisonView: View {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: identical ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundStyle(identical ? hashEqualColor : hashDifferentColor)
+                        .foregroundStyle(identical ? Color.hashMatch(colorScheme) : Color.hashMismatch(colorScheme))
                     Text(identical ? "Identical" : "Different")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(identical ? hashEqualColor : hashDifferentColor)
+                        .foregroundStyle(identical ? Color.hashMatch(colorScheme) : Color.hashMismatch(colorScheme))
                 }
                 Spacer(minLength: 12)
-                Button("OK", action: onOK)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                NativeDefaultButton(title: "OK", action: onOK)
             }
         }
         .padding(20)
         .frame(width: 640, alignment: .leading)
-        .background(hashWindowBackground)
-        .environment(\.colorScheme, .light)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private func hashSection(title: String, text: String, other: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color(white: 0.38))
+                .foregroundStyle(.secondary)
             HashCharacterRow(text: text, other: other)
         }
+    }
+}
+
+/// A real AppKit rounded push button configured as the window's default
+/// button. It gets the standard macOS accent-filled bezel and Return-key
+/// behavior instead of SwiftUI's non-native prominent button rendering.
+private struct NativeDefaultButton: NSViewRepresentable {
+    let title: String
+    let action: () -> Void
+
+    final class Coordinator: NSObject {
+        var action: (() -> Void)?
+
+        @objc func clicked(_ sender: NSButton) {
+            action?()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: title, target: context.coordinator, action: #selector(Coordinator.clicked(_:)))
+        button.bezelStyle = .rounded
+        button.controlSize = .regular
+        button.setButtonType(.momentaryPushIn)
+        button.isBordered = true
+        button.keyEquivalent = "\r"
+        button.keyEquivalentModifierMask = []
+        context.coordinator.action = action
+        return button
+    }
+
+    func updateNSView(_ nsView: NSButton, context: Context) {
+        context.coordinator.action = action
+        if nsView.title != title {
+            nsView.title = title
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
+        let fitting = nsView.fittingSize
+        return CGSize(width: max(fitting.width, 68), height: max(fitting.height, 28))
     }
 }
 
@@ -93,7 +144,6 @@ final class HashComparisonWindowController: NSWindowController, NSWindowDelegate
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.isMovableByWindowBackground = true
-        window.appearance = NSAppearance(named: .aqua)
         super.init(window: window)
 
         let view = HashComparisonView(fileHash: fileHash, clipboardHash: clipboardHash) { [weak self] in

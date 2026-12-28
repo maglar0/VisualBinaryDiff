@@ -79,6 +79,7 @@ struct DraggableText: NSViewRepresentable {
     var alignment: NSTextAlignment = .left
     var onDoubleClick: (() -> Void)? = nil
     var toolTip: String? = nil
+    var textColor: NSColor? = nil
 
     func makeNSView(context: Context) -> DraggableTextField {
         let field = DraggableTextField(frame: .zero)
@@ -105,7 +106,7 @@ struct DraggableText: NSViewRepresentable {
         view.font = monospaced
             ? NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight)
             : NSFont.systemFont(ofSize: fontSize, weight: weight)
-        view.textColor = NSColor.labelColor
+        view.textColor = textColor ?? NSColor.labelColor
         view.alignment = alignment
         view.onDoubleClick = onDoubleClick
         view.toolTip = toolTip ?? dragValue

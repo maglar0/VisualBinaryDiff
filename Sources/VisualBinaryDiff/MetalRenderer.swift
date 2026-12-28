@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Metal
 import MetalKit
@@ -19,6 +20,8 @@ struct PaneUniforms {
     var hasDiff: Int32
     var cornerRadius: Float = 0
     var contentInset: Float = 0
+    var backgroundColor: SIMD4<Float> = SIMD4<Float>(248.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0, 1.0)
+    var gapColor: SIMD4<Float> = SIMD4<Float>(236.0 / 255.0, 236.0 / 255.0, 240.0 / 255.0, 1.0)
 }
 
 struct LevelMeta {
@@ -42,6 +45,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private let overviewPipeline: MTLRenderPipelineState
     private let detailPipeline: MTLRenderPipelineState
     private let coordinator: RenderCoordinator
+    /// When set, this renderer draws only that pane into its own view (one
+    /// half of the native split view).
+    private let onlySide: Side?
 
     private let dummyCounts: MTLBuffer
     private let dummyDiff: MTLBuffer
@@ -52,11 +58,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private var rightBinding: BoundFile?
 
     private var diffBuffer: MTLBuffer?
+    private var additionalBuffer: MTLBuffer?
     private var diffCapacityBlocks = 0
     private var diffLeftID: UUID?
     private var diffRightID: UUID?
     private var diffComputedKnown = 0
 
+    private var placeholderRGB: (UInt8, UInt8, UInt8)
     private var detailEngine: DetailEngine?
     private var detailGeneration = 0
     private var detailSignature: DetailSignature?
@@ -64,11 +72,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private var detailRightTexture: MTLTexture?
     private var detailTexturesSignature: DetailSignature?
 
-    private static let background = SIMD4<Float>(248.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0, 1.0)
-
-    init(device: MTLDevice, coordinator: RenderCoordinator) {
+    init(device: MTLDevice, coordinator: RenderCoordinator, onlySide: Side? = nil) {
         self.device = device
         self.coordinator = coordinator
+        self.onlySide = onlySide
         guard let queue = device.makeCommandQueue() else {
             fatalError("Could not create a Metal command queue")
         }
@@ -124,6 +131,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                             withBytes: &pixel,
                             bytesPerRow: 4)
         self.placeholderTexture = placeholder
+        self.placeholderRGB = (248, 248, 250)
 
         super.init()
         detailEngine = DetailEngine { [weak self] result in
@@ -187,25 +195,36 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             if let left = left, let right = right {
                 diffCapacityBlocks = max(left.blockCount, right.blockCount)
                 if diffCapacityBlocks > 0 {
-                    diffBuffer = device.makeBuffer(length: (diffCapacityBlocks + 1) * MemoryLayout<UInt32>.stride,
-                                                   options: .storageModeShared)
+                    let length = (diffCapacityBlocks + 1) * MemoryLayout<UInt32>.stride
+                    diffBuffer = device.makeBuffer(length: length, options: .storageModeShared)
+                    additionalBuffer = device.makeBuffer(length: length, options: .storageModeShared)
                 } else {
                     diffBuffer = nil
+                    additionalBuffer = nil
                 }
                 if let buffer = diffBuffer {
+                    buffer.contents().bindMemory(to: UInt32.self, capacity: diffCapacityBlocks + 1)[0] = 0
+                }
+                if let buffer = additionalBuffer {
                     buffer.contents().bindMemory(to: UInt32.self, capacity: diffCapacityBlocks + 1)[0] = 0
                 }
             } else {
                 diffCapacityBlocks = 0
                 diffBuffer = nil
+                additionalBuffer = nil
             }
             coordinator.diffKnownBlocks = 0
             coordinator.diffCount = 0
+            coordinator.diffChangedBlocks = 0
+            coordinator.diffAdditionalBlocks = 0
         }
 
-        guard let left = left, let right = right, let buffer = diffBuffer else {
+        guard let left = left, let right = right,
+              let buffer = diffBuffer, let addedBuffer = additionalBuffer else {
             coordinator.diffKnownBlocks = 0
             coordinator.diffCount = 0
+            coordinator.diffChangedBlocks = 0
+            coordinator.diffAdditionalBlocks = 0
             return 0
         }
 
@@ -224,10 +243,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             known = min(lp.completed, rp.completed)
         }
         let clampedKnown = min(known, diffCapacityBlocks)
-        let prefix = buffer.contents().bindMemory(to: UInt32.self, capacity: diffCapacityBlocks + 1)
+        let capacity = diffCapacityBlocks + 1
+        let prefix = buffer.contents().bindMemory(to: UInt32.self, capacity: capacity)
+        let addedPrefix = addedBuffer.contents().bindMemory(to: UInt32.self, capacity: capacity)
         if clampedKnown < diffComputedKnown {
             diffComputedKnown = 0
             prefix[0] = 0
+            addedPrefix[0] = 0
         }
         if clampedKnown > diffComputedKnown {
             let lh = left.store.hashesPointer.map { UnsafeRawPointer($0) }
@@ -238,8 +260,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             var i = diffComputedKnown
             while i < clampedKnown {
                 // Fast path: an aligned superblock whose "hash of hashes" is
-                // equal means every leaf block in it is equal, so a whole run
-                // of prefix entries gets the same value without leaf checks.
+                // equal means every leaf block in it is equal.
                 if i < commonBuilt, lh != nil, rh != nil, maxSharedLevel >= 1 {
                     var chosenLevel = 0
                     var level = maxSharedLevel
@@ -257,11 +278,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                         let lhBlock = left.store.hash(level: chosenLevel, node: node)
                         let rhBlock = right.store.hash(level: chosenLevel, node: node)
                         if memcmp(lhBlock, rhBlock, 16) == 0 {
-                            let value = prefix[i]
+                            let changedValue = prefix[i]
+                            let addedValue = addedPrefix[i]
                             let end = i + span
                             var j = i + 1
                             while j <= end {
-                                prefix[j] = value
+                                prefix[j] = changedValue
+                                addedPrefix[j] = addedValue
                                 j += 1
                             }
                             i = end
@@ -269,21 +292,28 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                         }
                     }
                 }
-                let differs: Bool
+                var changed = false
+                var additional = false
                 if i >= NL || i >= NR {
-                    differs = true
+                    // This block exists in only the larger file.
+                    additional = true
                 } else if let lh = lh, let rh = rh {
-                    differs = memcmp(lh.advanced(by: i * 16), rh.advanced(by: i * 16), 16) != 0
+                    changed = memcmp(lh.advanced(by: i * 16), rh.advanced(by: i * 16), 16) != 0
                 } else {
-                    differs = true
+                    changed = true
                 }
-                prefix[i + 1] = prefix[i] + (differs ? 1 : 0)
+                prefix[i + 1] = prefix[i] + (changed ? 1 : 0)
+                addedPrefix[i + 1] = addedPrefix[i] + (additional ? 1 : 0)
                 i += 1
             }
             diffComputedKnown = clampedKnown
         }
         coordinator.diffKnownBlocks = clampedKnown
-        coordinator.diffCount = Int(prefix[clampedKnown])
+        let changedCount = Int(prefix[clampedKnown])
+        let additionalCount = Int(addedPrefix[clampedKnown])
+        coordinator.diffChangedBlocks = changedCount
+        coordinator.diffAdditionalBlocks = additionalCount
+        coordinator.diffCount = changedCount + additionalCount
         return clampedKnown
     }
 
@@ -293,11 +323,51 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         // Canvas size is picked up in draw(in:).
     }
 
+    private func resolvedWindowBackground(for appearance: NSAppearance) -> SIMD4<Float> {
+        var result = SIMD4<Float>(236.0 / 255.0, 236.0 / 255.0, 240.0 / 255.0, 1.0)
+        appearance.performAsCurrentDrawingAppearance {
+            if let color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) {
+                result = SIMD4<Float>(Float(color.redComponent),
+                                      Float(color.greenComponent),
+                                      Float(color.blueComponent),
+                                      1.0)
+            }
+        }
+        return result
+    }
+
+    private func updatePlaceholderIfNeeded(background: SIMD4<Float>) {
+        let r = UInt8(clamping: Int((background.x * 255.0).rounded()))
+        let g = UInt8(clamping: Int((background.y * 255.0).rounded()))
+        let b = UInt8(clamping: Int((background.z * 255.0).rounded()))
+        if placeholderRGB.0 == r && placeholderRGB.1 == g && placeholderRGB.2 == b { return }
+        var pixel: [UInt8] = [r, g, b, 255]
+        placeholderTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1),
+                                   mipmapLevel: 0,
+                                   withBytes: &pixel,
+                                   bytesPerRow: 4)
+        placeholderRGB = (r, g, b)
+    }
+
     func draw(in view: MTKView) {
         let drawableWidth = Int(view.drawableSize.width)
         let drawableHeight = Int(view.drawableSize.height)
         guard drawableWidth > 0, drawableHeight > 0 else { return }
         coordinator.updateCanvas(width: drawableWidth, height: drawableHeight)
+
+        // Follow the system light/dark appearance for the canvas chrome. The
+        // heat-map data colors themselves stay unchanged.
+        let appearance = view.effectiveAppearance
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let gapColor = resolvedWindowBackground(for: appearance)
+        let paneBackground = isDark
+            ? SIMD4<Float>(38.0 / 255.0, 38.0 / 255.0, 42.0 / 255.0, 1.0)
+            : SIMD4<Float>(248.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0, 1.0)
+        view.clearColor = MTLClearColor(red: Double(gapColor.x),
+                                        green: Double(gapColor.y),
+                                        blue: Double(gapColor.z),
+                                        alpha: 1.0)
+        updatePlaceholderIfNeeded(background: paneBackground)
 
         guard let drawable = view.currentDrawable,
               let passDescriptor = view.currentRenderPassDescriptor,
@@ -307,8 +377,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let knownBlocks = syncDiff()
 
         let scale = view.bounds.width > 0 ? Double(drawableWidth) / Double(view.bounds.width) : 2.0
+        let singlePane = onlySide != nil
         let gapPx = max(1, Int((12.0 * scale).rounded()))
-        let paneWidth = max(1, (drawableWidth - gapPx) / 2)
+        let paneWidth = singlePane ? drawableWidth : max(1, (drawableWidth - gapPx) / 2)
 
         let maxSize = coordinator.maxSize
         let zoom = coordinator.zoom
@@ -322,7 +393,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                           paneWidth: paneWidth,
                           height: drawableHeight,
                           maxSize: maxSize,
-                          bytesPerPixel: bytesPerPixel)
+                          bytesPerPixel: bytesPerPixel,
+                          background: paneBackground,
+                          renderLeft: onlySide == nil || onlySide == .left,
+                          renderRight: onlySide == nil || onlySide == .right)
         } else if detailSignature != nil {
             detailSignature = nil
             detailGeneration += 1
@@ -335,10 +409,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             return
         }
 
-        for side in 0..<2 {
+        let sideIndices = onlySide.map { [$0.rawValue] } ?? [0, 1]
+        for side in sideIndices {
             let isLeft = side == 0
             let binding = isLeft ? leftBinding : rightBinding
-            let originX = isLeft ? 0.0 : Double(drawableWidth - paneWidth)
+            let originX = singlePane ? 0.0 : (isLeft ? 0.0 : Double(drawableWidth - paneWidth))
 
             var uniforms = PaneUniforms(startByte: 0,
                                         fileSize: 0,
@@ -352,10 +427,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                         maxLevel: -1,
                                         hasFile: 0,
                                         hasDiff: 0)
-            uniforms.cornerRadius = Float(8.0 * scale)
-            // Keep content out from under the 1.5 pt border stroke so the
-            // border's antialiased outer edge never blends with heatmap/red.
-            uniforms.contentInset = Float(1.5 * scale)
+            // The split view panes are edge-to-edge rectangles; no rounded
+            // card outline or heavy border is drawn around them.
+            uniforms.cornerRadius = 0
+            uniforms.contentInset = 0
+            uniforms.backgroundColor = paneBackground
+            uniforms.gapColor = gapColor
 
             if detailMode {
                 encoder.setRenderPipelineState(detailPipeline)
@@ -401,6 +478,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             encoder.setFragmentBuffer(binding?.countsBuffer ?? dummyCounts, offset: 0, index: 1)
             encoder.setFragmentBuffer(diffBuffer ?? dummyDiff, offset: 0, index: 2)
             encoder.setFragmentBuffer(binding?.levelsBuffer ?? dummyLevels, offset: 0, index: 3)
+            encoder.setFragmentBuffer(additionalBuffer ?? dummyDiff, offset: 0, index: 4)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
@@ -415,10 +493,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                paneWidth: Int,
                                height: Int,
                                maxSize: Int64,
-                               bytesPerPixel: Double) {
+                               bytesPerPixel: Double,
+                               background: SIMD4<Float>,
+                               renderLeft: Bool,
+                               renderRight: Bool) {
         let left = coordinator.left
         let right = coordinator.right
         let scrollInt = max(0, Int64(coordinator.scrollByte.rounded()))
+        let bgR = UInt8(clamping: Int((background.x * 255.0).rounded()))
+        let bgG = UInt8(clamping: Int((background.y * 255.0).rounded()))
+        let bgB = UInt8(clamping: Int((background.z * 255.0).rounded()))
         let signature = DetailSignature(leftID: left?.id,
                                         rightID: right?.id,
                                         leftSize: left?.size ?? 0,
@@ -427,7 +511,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                         bytesPerPixel: bytesPerPixel,
                                         paneWidth: paneWidth,
                                         height: height,
-                                        showDiff: left != nil && right != nil)
+                                        showDiff: left != nil && right != nil,
+                                        backgroundRed: bgR,
+                                        backgroundGreen: bgG,
+                                        backgroundBlue: bgB)
         guard signature != detailSignature else { return }
         detailSignature = signature
         detailGeneration += 1
@@ -435,7 +522,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let request = DetailRequest(generation: generation,
                                     signature: signature,
                                     left: left,
-                                    right: right)
+                                    right: right,
+                                    renderLeft: renderLeft,
+                                    renderRight: renderRight)
         let estimatedVisibleBytes = Double(height) * bytesPerPixel
         if estimatedVisibleBytes <= 4_000_000 {
             let result = renderDetail(request)
@@ -466,8 +555,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             }
             return texture
         }
-        guard let leftTex = makeTexture(result.leftPixels),
-              let rightTex = makeTexture(result.rightPixels) else { return }
+        var leftTex = detailLeftTexture
+        var rightTex = detailRightTexture
+        if !result.leftPixels.isEmpty {
+            guard let texture = makeTexture(result.leftPixels) else { return }
+            leftTex = texture
+        }
+        if !result.rightPixels.isEmpty {
+            guard let texture = makeTexture(result.rightPixels) else { return }
+            rightTex = texture
+        }
         detailLeftTexture = leftTex
         detailRightTexture = rightTex
         detailTexturesSignature = result.signature
@@ -494,6 +591,8 @@ enum ShaderSource {
         int hasDiff;
         float cornerRadius;
         float contentInset;
+        float4 backgroundColor;
+        float4 gapColor;
     };
 
     struct LevelMeta {
@@ -535,9 +634,10 @@ enum ShaderSource {
                                      constant PaneUniforms &u [[buffer(0)]],
                                      device const uchar *counts [[buffer(1)]],
                                      device const uint *diffPrefix [[buffer(2)]],
-                                     device const LevelMeta *levels [[buffer(3)]]) {
-        const float3 bg = float3(248.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0);
-        const float3 gap = float3(236.0 / 255.0, 236.0 / 255.0, 240.0 / 255.0);
+                                     device const LevelMeta *levels [[buffer(3)]],
+                                     device const uint *additionalPrefix [[buffer(4)]]) {
+        const float3 bg = u.backgroundColor.rgb;
+        const float3 gap = u.gapColor.rgb;
         float2 local = in.uv * u.paneSize;
         if (roundedPaneDistance(local, u.paneSize, u.cornerRadius, u.contentInset) > 0.0) {
             return float4(gap, 1.0);
@@ -568,7 +668,8 @@ enum ShaderSource {
         }
         ulong N = u.totalBlocks;
         float sum = 0.0;
-        float diffWeight = 0.0;
+        float changedWeight = 0.0;
+        float additionalWeight = 0.0;
         ulong firstBlock = rs >> 16;
         ulong lastBlock = (re - 1ul) >> 16;
         device const ushort *level0 = (device const ushort *)(counts + levels[0].countOffset);
@@ -577,21 +678,27 @@ enum ShaderSource {
             float weight = float(re - rs) / 65536.0;
             sum += float(level0[firstBlock * 256ul + ulong(bin)]) * weight;
             if (u.hasDiff != 0 && firstBlock < u.knownBlocks) {
-                uint d = diffPrefix[firstBlock + 1ul] - diffPrefix[firstBlock];
-                diffWeight += float(d) * weight;
+                uint dc = diffPrefix[firstBlock + 1ul] - diffPrefix[firstBlock];
+                uint da = additionalPrefix[firstBlock + 1ul] - additionalPrefix[firstBlock];
+                changedWeight += float(dc) * weight;
+                additionalWeight += float(da) * weight;
             }
         } else {
             float wFirst = float(((firstBlock + 1ul) << 16) - rs) / 65536.0;
             sum += float(level0[firstBlock * 256ul + ulong(bin)]) * wFirst;
             if (u.hasDiff != 0 && firstBlock < u.knownBlocks) {
-                uint d = diffPrefix[firstBlock + 1ul] - diffPrefix[firstBlock];
-                diffWeight += float(d) * wFirst;
+                uint dc = diffPrefix[firstBlock + 1ul] - diffPrefix[firstBlock];
+                uint da = additionalPrefix[firstBlock + 1ul] - additionalPrefix[firstBlock];
+                changedWeight += float(dc) * wFirst;
+                additionalWeight += float(da) * wFirst;
             }
             float wLast = float(re - (lastBlock << 16)) / 65536.0;
             sum += float(level0[lastBlock * 256ul + ulong(bin)]) * wLast;
             if (u.hasDiff != 0 && lastBlock < u.knownBlocks) {
-                uint d = diffPrefix[lastBlock + 1ul] - diffPrefix[lastBlock];
-                diffWeight += float(d) * wLast;
+                uint dc = diffPrefix[lastBlock + 1ul] - diffPrefix[lastBlock];
+                uint da = additionalPrefix[lastBlock + 1ul] - additionalPrefix[lastBlock];
+                changedWeight += float(dc) * wLast;
+                additionalWeight += float(da) * wLast;
             }
 
             // Add full interior blocks using the base-8 superblock hierarchy.
@@ -617,7 +724,8 @@ enum ShaderSource {
                 ulong da = firstBlock + 1ul;
                 ulong db = min(lastBlock, u.knownBlocks);
                 if (db > da) {
-                    diffWeight += float(diffPrefix[db] - diffPrefix[da]);
+                    changedWeight += float(diffPrefix[db] - diffPrefix[da]);
+                    additionalWeight += float(additionalPrefix[db] - additionalPrefix[da]);
                 }
             }
         }
@@ -627,17 +735,35 @@ enum ShaderSource {
         bright = clamp(bright, 0.0, 230.0);
         float3 color = float3(bright / 255.0);
 
-        if (u.hasDiff != 0 && diffWeight > 1e-5) {
-            float c = diffWeight;
+        // Luminance-preserving tints: blue for data that exists only in the
+        // larger file, red for blocks present in both files whose contents
+        // differ. Blending toward a tinted copy of the gray value instead of a
+        // flat color keeps dark peaks and the distribution pattern visible.
+        const float3 additionalTint = float3(0.55, 0.72, 1.00);
+        const float3 changedTint = float3(1.00, 0.28, 0.25);
+        if (u.hasDiff != 0 && additionalWeight > 1e-5) {
+            // Additional data is intentionally much more transparent than
+            // changed data so large extra regions remain a subtle tint.
+            float c = additionalWeight;
             float opacity;
             if (k <= 1.0) {
-                opacity = 0.30;
+                opacity = 0.12;
             } else {
-                opacity = 0.30 + 0.55 * max(0.0, (c - 1.0) / (k - 1.0));
-                opacity = min(opacity, 0.85);
+                opacity = 0.12 + 0.20 * max(0.0, (c - 1.0) / (k - 1.0));
+                opacity = min(opacity, 0.32);
             }
-            float3 red = float3(230.0 / 255.0, 35.0 / 255.0, 35.0 / 255.0);
-            color = mix(color, red, opacity);
+            color = mix(color, color * additionalTint, opacity);
+        }
+        if (u.hasDiff != 0 && changedWeight > 1e-5) {
+            float c = changedWeight;
+            float opacity;
+            if (k <= 1.0) {
+                opacity = 0.26;
+            } else {
+                opacity = 0.26 + 0.52 * max(0.0, (c - 1.0) / (k - 1.0));
+                opacity = min(opacity, 0.78);
+            }
+            color = mix(color, color * changedTint, opacity);
         }
         return float4(color, 1.0);
     }
@@ -645,7 +771,7 @@ enum ShaderSource {
     fragment float4 detailFragment(VOut in [[stage_in]],
                                    constant PaneUniforms &u [[buffer(0)]],
                                    texture2d<float> tex [[texture(0)]]) {
-        const float3 gap = float3(236.0 / 255.0, 236.0 / 255.0, 240.0 / 255.0);
+        const float3 gap = u.gapColor.rgb;
         float2 local = in.uv * u.paneSize;
         if (roundedPaneDistance(local, u.paneSize, u.cornerRadius, u.contentInset) > 0.0) {
             return float4(gap, 1.0);

@@ -18,7 +18,16 @@ public final class RenderCoordinator {
 
     /// Filled in by the renderer for the status bar.
     public var diffKnownBlocks: Int = 0
+    /// Total differing blocks (changed + additional).
     public var diffCount: Int = 0
+    /// Blocks present in both files whose content differs.
+    public var diffChangedBlocks: Int = 0
+    /// Blocks present only in the larger file.
+    public var diffAdditionalBlocks: Int = 0
+
+    /// Vertical pointer position over the canvas (0 = top, 1 = bottom) for the
+    /// contextual byte readout, or nil when the pointer is outside the canvas.
+    public var hoverFraction: Double?
 
     public var maxSize: Int64 {
         max(left?.size ?? 0, right?.size ?? 0)
@@ -40,6 +49,8 @@ public final class RenderCoordinator {
         scrollByte = 0
         diffKnownBlocks = 0
         diffCount = 0
+        diffChangedBlocks = 0
+        diffAdditionalBlocks = 0
     }
 
     public func updateCanvas(width: Int, height: Int) {

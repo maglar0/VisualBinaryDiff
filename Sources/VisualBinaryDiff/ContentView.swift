@@ -3,89 +3,140 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VBDCore
 
-private let windowBackground = Color(red: 236.0 / 255.0, green: 236.0 / 255.0, blue: 240.0 / 255.0)
-private let columnSpacing: CGFloat = 12
-private let horizontalPadding: CGFloat = 14
-
-extension FileDisplayInfo {
-    var borderColor: Color {
-        if errorMessage != nil {
-            return Color(red: 0.82, green: 0.15, blue: 0.15)
-        }
-        guard let state = state else {
-            return Color(white: 0.78)
-        }
-        switch state {
-        case .reading:
-            return Color(white: 0.60)
-        case .complete:
-            return Color.black
-        case .failed:
-            return Color(red: 0.82, green: 0.15, blue: 0.15)
-        }
-    }
-}
+private let horizontalPadding: CGFloat = 16
 
 struct ContentView: View {
-    @StateObject private var viewModel = ViewModel()
+    @ObservedObject var viewModel: ViewModel
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: columnSpacing) {
-                FileHeaderView(side: .left,
+            HSplitView {
+                FileColumnView(side: .left,
                                info: viewModel.leftInfo,
+                               coordinator: viewModel.coordinator,
                                onOpen: { viewModel.openPanel(side: .left) },
                                onDrop: { viewModel.handleDrop(side: .left, urls: $0) },
                                onCompareHash: { viewModel.compareHashWithClipboard(side: .left) })
-                FileHeaderView(side: .right,
+                    .frame(minWidth: 320, idealWidth: 600, maxWidth: .infinity, maxHeight: .infinity)
+                FileColumnView(side: .right,
                                info: viewModel.rightInfo,
+                               coordinator: viewModel.coordinator,
                                onOpen: { viewModel.openPanel(side: .right) },
                                onDrop: { viewModel.handleDrop(side: .right, urls: $0) },
                                onCompareHash: { viewModel.compareHashWithClipboard(side: .right) })
-            }
-            .padding(.horizontal, horizontalPadding)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-
-            ZStack {
-                MetalViewRepresentable(coordinator: viewModel.coordinator,
-                                       onDrop: { side, urls in viewModel.handleDrop(side: side, urls: urls) })
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                HStack(spacing: columnSpacing) {
-                    PaneBorderView(color: viewModel.leftInfo.borderColor)
-                    PaneBorderView(color: viewModel.rightInfo.borderColor)
-                }
-                .allowsHitTesting(false)
+                    .frame(minWidth: 320, idealWidth: 600, maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, horizontalPadding)
+
+            Divider()
 
             StatusBarView(statusText: viewModel.statusText,
                           leftSpeed: viewModel.leftSpeedText,
-                          rightSpeed: viewModel.rightSpeedText)
-                .padding(.horizontal, horizontalPadding + 2)
-                .padding(.vertical, 9)
-                .background(Color.white.opacity(0.82))
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Color.black.opacity(0.07))
-                        .frame(height: 1)
-                }
+                          rightSpeed: viewModel.rightSpeedText,
+                          contextText: viewModel.contextText)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, 7)
+                .background(Color(nsColor: .windowBackgroundColor))
         }
-        .background(windowBackground)
-        .preferredColorScheme(.light)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .background(WindowConfigurator())
         .frame(minWidth: 840, minHeight: 560)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    viewModel.openPanel(side: .left)
+                } label: {
+                    Label("Open Left…", systemImage: "sidebar.left")
+                }
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.bordered)
+                .help("Open a file in the left column (⌘O)")
+
+                Button {
+                    viewModel.openPanel(side: .right)
+                } label: {
+                    Label("Open Right…", systemImage: "sidebar.right")
+                }
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.bordered)
+                .help("Open a file in the right column (⇧⌘O)")
+
+                Button {
+                    viewModel.swapSides()
+                } label: {
+                    Label("Swap", systemImage: "arrow.left.arrow.right")
+                }
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.bordered)
+                .disabled(!viewModel.canSwap)
+                .help("Swap the left and right files (⇧⌘S)")
+
+                Button {
+                    viewModel.resetView()
+                } label: {
+                    Label("Zoom to Fit", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.bordered)
+                .disabled(!viewModel.canResetView)
+                .help("Zoom to Fit (⌘0)")
+            }
+        }
     }
 }
 
-private struct PaneBorderView: View {
-    let color: Color
+/// Gives the hosting NSWindow the standard frame-autosave behavior so the
+/// window reopens at the size and position the user left it.
+private struct WindowConfigurator: NSViewRepresentable {
+    final class Coordinator {
+        var configured = false
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            configure(view.window, coordinator: context.coordinator)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            configure(nsView.window, coordinator: context.coordinator)
+        }
+    }
+
+    private func configure(_ window: NSWindow?, coordinator: Coordinator) {
+        guard let window = window, !coordinator.configured else { return }
+        coordinator.configured = true
+        window.setFrameAutosaveName("VisualBinaryDiffMainWindow")
+        window.tabbingMode = .disallowed
+    }
+}
+
+private struct FileColumnView: View {
+    let side: Side
+    let info: FileDisplayInfo
+    let coordinator: RenderCoordinator
+    let onOpen: () -> Void
+    let onDrop: ([URL]) -> Void
+    let onCompareHash: () -> Void
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 8)
-            .strokeBorder(color, lineWidth: 1.5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            FileHeaderView(side: side,
+                           info: info,
+                           onOpen: onOpen,
+                           onDrop: onDrop,
+                           onCompareHash: onCompareHash)
+            Divider()
+            MetalViewRepresentable(side: side,
+                                   coordinator: coordinator,
+                                   onDrop: { side, urls in onDrop(urls) })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 
@@ -126,52 +177,34 @@ private struct FileHeaderView: View {
         side == .left ? "Left file" : "Right file"
     }
 
-    private var strokeColor: Color {
-        isTargeted ? Color.accentColor : info.borderColor
+    private var subtitle: String {
+        let size = Format.sizeDescription(info.size)
+        if info.kind.isEmpty || info.kind == "File" {
+            return size
+        }
+        return "\(info.kind) · \(size)"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                if info.id != nil {
+        VStack(alignment: .leading, spacing: 3) {
+            if info.id != nil {
+                HStack(spacing: 5) {
                     DraggableText(display: info.name,
                                   dragValue: info.path,
-                                  fontSize: 14.5,
+                                  fontSize: 15,
                                   weight: .semibold)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(height: 20)
                     CopyButton(value: info.path, help: "Copy full path")
-                } else {
-                    Text(title)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(info.errorMessage == nil ? Color.secondary : Color.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    openButton
                 }
 
-                Button(action: onOpen) {
-                    Label("Open…", systemImage: "folder")
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Choose a file to open in the \(side == .left ? "left" : "right") column")
-            }
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-            if info.id == nil {
-                if let error = info.errorMessage {
-                    Text(error)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color(red: 0.78, green: 0.12, blue: 0.12))
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 8)
-                } else {
-                    Text("Drop a file here or click Open")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 8)
-                }
-            } else {
                 HStack(spacing: 5) {
                     Text("SHA-256")
                         .font(.system(size: 10, weight: .semibold))
@@ -180,43 +213,62 @@ private struct FileHeaderView: View {
                     if let hash = info.hashHex {
                         DraggableText(display: hash,
                                       dragValue: hash,
-                                      fontSize: 11,
+                                      fontSize: 10.5,
                                       weight: .regular,
                                       monospaced: true,
                                       onDoubleClick: onCompareHash,
-                                      toolTip: "Double-click to compare with the clipboard")
+                                      toolTip: "Double-click to compare with the clipboard",
+                                      textColor: NSColor.secondaryLabelColor)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .frame(height: 15)
                         CopyButton(value: hash, help: "Copy SHA-256 hash")
                     } else if case .failed = info.state {
                         Text("—")
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
                         Text("Calculating…")
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.top, 8)
-
-                Text(Format.sizeDescription(info.size))
-                    .font(.system(size: 11.5))
+                .padding(.top, 3)
+            } else if let error = info.errorMessage {
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 20)
+                    openButton
+                }
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(nsColor: .systemRed))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+            } else {
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 20)
+                    openButton
+                }
+                Text("Drop a file here or click Open")
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .padding(.top, 5)
+                    .padding(.top, 2)
             }
-            Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(.horizontal, horizontalPadding)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(height: 98, alignment: .topLeading)
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(strokeColor, lineWidth: 1.5)
-        }
-        .shadow(color: Color.black.opacity(0.05), radius: 5, x: 0, y: 1)
+        .frame(height: 92, alignment: .topLeading)
+        .background(isTargeted ? Color.accentColor.opacity(0.10) : Color.clear)
         .dropDestination(for: URL.self) { urls, _ in
             onDrop(urls)
             return !urls.isEmpty
@@ -224,24 +276,60 @@ private struct FileHeaderView: View {
             isTargeted = targeted
         }
     }
+
+    private var openButton: some View {
+        Button(action: onOpen) {
+            Label("Open…", systemImage: "folder")
+                .font(.system(size: 11.5, weight: .medium))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("Choose a file to open in the \(side == .left ? "left" : "right") column")
+    }
 }
 
 private struct StatusBarView: View {
     let statusText: String
     let leftSpeed: String
     let rightSpeed: String
+    let contextText: String
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             Text(statusText)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(white: 0.16))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(statusText)
-            Spacer(minLength: 12)
-            SpeedPill(label: "L", speed: leftSpeed)
-            SpeedPill(label: "R", speed: rightSpeed)
+
+            Spacer(minLength: 8)
+
+            if !contextText.isEmpty {
+                Text(contextText)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("Pointer offset and left/right byte at that offset")
+            }
+
+            if leftSpeed != "—" || rightSpeed != "—" {
+                SpeedPill(label: "L", speed: leftSpeed)
+                SpeedPill(label: "R", speed: rightSpeed)
+            }
+
+            Divider()
+                .frame(height: 12)
+
+            LegendSwatch(label: "Same", colors: [Color(white: 0.86), Color(white: 0.42)])
+            LegendSwatch(label: "Changed", colors: [
+                Color(red: 0.85, green: 0.25, blue: 0.25),
+                Color(red: 0.85, green: 0.25, blue: 0.25)
+            ])
+            LegendSwatch(label: "Additional", colors: [
+                Color(red: 0.37, green: 0.55, blue: 0.76).opacity(0.65),
+                Color(red: 0.37, green: 0.55, blue: 0.76).opacity(0.65)
+            ])
         }
     }
 }
@@ -251,17 +339,30 @@ private struct SpeedPill: View {
     let speed: String
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Text(label)
                 .font(.system(size: 9.5, weight: .bold))
                 .foregroundStyle(.secondary)
-                .frame(width: 17, height: 16)
-                .background(Color.black.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             Text(speed)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(Color(white: 0.25))
-                .frame(minWidth: 82, alignment: .leading)
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 72, alignment: .leading)
+        }
+    }
+}
+
+private struct LegendSwatch: View {
+    let label: String
+    let colors: [Color]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
+                .frame(width: 9, height: 9)
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
         }
     }
 }

@@ -1,12 +1,14 @@
 import AppKit
 import Combine
 import Foundation
+import UniformTypeIdentifiers
 import VBDCore
 
 struct FileDisplayInfo: Equatable {
     var id: UUID?
     var name: String = ""
     var path: String = ""
+    var kind: String = ""
     var size: Int64 = 0
     var hashHex: String?
     var state: ReadState?
@@ -19,6 +21,7 @@ struct FileDisplayInfo: Equatable {
     init(id: UUID? = nil,
          name: String = "",
          path: String = "",
+         kind: String = "",
          size: Int64 = 0,
          hashHex: String? = nil,
          state: ReadState? = nil,
@@ -26,6 +29,7 @@ struct FileDisplayInfo: Equatable {
         self.id = id
         self.name = name
         self.path = path
+        self.kind = kind
         self.size = size
         self.hashHex = hashHex
         self.state = state
@@ -37,6 +41,7 @@ struct FileDisplayInfo: Equatable {
         self.id = info.id
         self.name = info.name
         self.path = info.path
+        self.kind = ViewModel.fileKind(for: info.url)
         self.size = info.size
         self.hashHex = info.sha256Hex
         self.state = info.state
@@ -50,6 +55,10 @@ final class ViewModel: ObservableObject {
     @Published var statusText = "Waiting for files — open or drop a file into either column"
     @Published var leftSpeedText = "—"
     @Published var rightSpeedText = "—"
+    @Published private(set) var canResetView = false
+    @Published private(set) var hasFiles = false
+    @Published private(set) var canSwap = false
+    @Published private(set) var contextText = ""
 
     let coordinator = RenderCoordinator()
     private let readCoordinator = ReadCoordinator()
@@ -60,6 +69,9 @@ final class ViewModel: ObservableObject {
     private var timer: Timer?
     private var relationCacheKey: String?
     private var relationCacheValue: FileRelation?
+    private let hoverQueue = DispatchQueue(label: "vbd.hover.read", qos: .userInitiated)
+    private var hoverGeneration = 0
+    private var lastHoverKey = ""
 
     init() {
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -67,16 +79,6 @@ final class ViewModel: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-
-        // Convenience for launchers and automated checks: files passed on the
-        // command line open into the left and right columns.
-        let launchPaths = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
-        if let first = launchPaths.first {
-            open(url: URL(fileURLWithPath: first), side: .left)
-            if launchPaths.count > 1 {
-                open(url: URL(fileURLWithPath: Array(launchPaths)[1]), side: .right)
-            }
-        }
     }
 
     deinit {
@@ -157,6 +159,7 @@ final class ViewModel: ObservableObject {
             newLeft = FileDisplayInfo(id: snapshot.id,
                                       name: snapshot.name,
                                       path: snapshot.path,
+                                      kind: Self.fileKind(for: snapshot.url),
                                       size: snapshot.size,
                                       hashHex: snapshot.sha256Hex,
                                       state: snapshot.state,
@@ -170,6 +173,7 @@ final class ViewModel: ObservableObject {
             newRight = FileDisplayInfo(id: snapshot.id,
                                        name: snapshot.name,
                                        path: snapshot.path,
+                                       kind: Self.fileKind(for: snapshot.url),
                                        size: snapshot.size,
                                        hashHex: snapshot.sha256Hex,
                                        state: snapshot.state,
@@ -188,6 +192,113 @@ final class ViewModel: ObservableObject {
 
         let newStatus = statusText(left: leftSnapshot, right: rightSnapshot, leftError: leftOpenError, rightError: rightOpenError)
         if statusText != newStatus { statusText = newStatus }
+
+        let resetPossible = coordinator.zoom > 1.0001 || coordinator.scrollByte > 0.0001
+        if canResetView != resetPossible { canResetView = resetPossible }
+        let anyFiles = leftSession != nil || rightSession != nil
+        if hasFiles != anyFiles { hasFiles = anyFiles }
+        let swapPossible = leftSession != nil && rightSession != nil
+        if canSwap != swapPossible { canSwap = swapPossible }
+
+        updateContextText(left: leftSession, right: rightSession)
+    }
+
+    // MARK: - Contextual byte information
+
+    private func baseContextText() -> String {
+        guard leftSession != nil || rightSession != nil, coordinator.maxSize > 0 else { return "" }
+        if coordinator.zoom <= 1.0001 {
+            return "64 KiB blocks"
+        }
+        let size = coordinator.maxSize
+        let visible = Double(size) / coordinator.zoom
+        let start = max(0, Int64(floor(coordinator.scrollByte)))
+        let end = min(size - 1, start + Int64(floor(visible)))
+        return String(format: "0x%08llX–0x%08llX", UInt64(start), UInt64(max(start, end)))
+    }
+
+    private func updateContextText(left: FileSession?, right: FileSession?) {
+        guard let fraction = coordinator.hoverFraction, coordinator.maxSize > 0 else {
+            lastHoverKey = ""
+            hoverGeneration += 1
+            let base = baseContextText()
+            if contextText != base { contextText = base }
+            return
+        }
+        let size = Double(coordinator.maxSize)
+        let clampedFraction = min(max(fraction, 0), 1)
+        let world = coordinator.scrollByte + clampedFraction * size / coordinator.zoom
+        let offset = min(coordinator.maxSize - 1, max(0, Int64(floor(world))))
+        let key = "\(left?.id.uuidString ?? "-")|\(right?.id.uuidString ?? "-")|\(offset)"
+        guard key != lastHoverKey else { return }
+        lastHoverKey = key
+        hoverGeneration += 1
+        let generation = hoverGeneration
+        hoverQueue.async {
+            func hexByte(_ session: FileSession?) -> String {
+                guard let session = session,
+                      offset >= 0, offset < session.size,
+                      let map = session.mappedBytes()?.pointer else { return "—" }
+                return String(format: "%02X", map.load(fromByteOffset: Int(offset), as: UInt8.self))
+            }
+            let leftByte = hexByte(left)
+            let rightByte = hexByte(right)
+            let text = String(format: "0x%08llX  L %@  R %@", UInt64(offset), leftByte, rightByte)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.hoverGeneration == generation else { return }
+                if self.contextText != text { self.contextText = text }
+            }
+        }
+    }
+
+    static func fileKind(for url: URL) -> String {
+        let ext = url.pathExtension
+        guard !ext.isEmpty, let type = UTType(filenameExtension: ext) else { return "File" }
+        if let description = type.localizedDescription, !description.isEmpty {
+            return description.prefix(1).uppercased() + description.dropFirst()
+        }
+        return "File"
+    }
+
+    /// Swaps the two files. Reading restarts because file sessions are tied to
+    /// their left/right coordinator slots.
+    func swapSides() {
+        guard canSwap, let leftURL = leftSession?.url, let rightURL = rightSession?.url else { return }
+        leftSession?.cancel()
+        rightSession?.cancel()
+        leftSession = nil
+        rightSession = nil
+        leftOpenError = nil
+        rightOpenError = nil
+        relationCacheKey = nil
+        relationCacheValue = nil
+        coordinator.setSession(nil, side: .left)
+        coordinator.setSession(nil, side: .right)
+        open(url: rightURL, side: .left)
+        open(url: leftURL, side: .right)
+        refresh()
+    }
+
+    // MARK: - View commands
+
+    func zoomIn() {
+        coordinator.zoom(by: 1.5, anchorFraction: 0.5)
+        refreshViewCommandState()
+    }
+
+    func zoomOut() {
+        coordinator.zoom(by: 1.0 / 1.5, anchorFraction: 0.5)
+        refreshViewCommandState()
+    }
+
+    func resetView() {
+        coordinator.resetView()
+        refreshViewCommandState()
+    }
+
+    private func refreshViewCommandState() {
+        let resetPossible = coordinator.zoom > 1.0001 || coordinator.scrollByte > 0.0001
+        if canResetView != resetPossible { canResetView = resetPossible }
     }
 
     private func speedText(_ info: SessionInfo?) -> String {
@@ -205,6 +316,25 @@ final class ViewModel: ObservableObject {
         relationCacheKey = key
         relationCacheValue = value
         return value
+    }
+
+    private func completionSummary() -> String {
+        let changed = coordinator.diffChangedBlocks
+        let additional = coordinator.diffAdditionalBlocks
+        if changed == 0 && additional == 0 {
+            return "Done — files differ"
+        }
+        let changedText = Format.bytes(Int64(changed))
+        let additionalText = Format.bytes(Int64(additional))
+        if changed > 0 && additional > 0 {
+            return "Done — \(changedText) changed · \(additionalText) additional 64 KiB blocks"
+        }
+        if changed > 0 {
+            let unit = changed == 1 ? "64 KiB block" : "64 KiB blocks"
+            return "Done — \(changedText) differing \(unit)"
+        }
+        let unit = additional == 1 ? "64 KiB block" : "64 KiB blocks"
+        return "Done — \(additionalText) additional \(unit)"
     }
 
     private func statusText(left: SessionInfo?, right: SessionInfo?, leftError: String?, rightError: String?) -> String {
@@ -241,20 +371,10 @@ final class ViewModel: ObservableObject {
                         let largerSide = leftSession.size > rightSession.size ? "left" : "right"
                         return "Done — identical for all bytes of the smaller file; \(largerSide) is \(Format.humanBytes(extraBytes)) larger"
                     case .different:
-                        let count = coordinator.diffCount
-                        if count == 0 {
-                            return "Done — files differ"
-                        }
-                        let unit = count == 1 ? "64 KiB block" : "64 KiB blocks"
-                        return "Done — \(Format.bytes(Int64(count))) differing \(unit)"
+                        return completionSummary()
                     }
                 }
-                let count = coordinator.diffCount
-                if count == 0 {
-                    return "Done — files are identical"
-                }
-                let unit = count == 1 ? "64 KiB block" : "64 KiB blocks"
-                return "Done — \(Format.bytes(Int64(count))) differing \(unit)"
+                return completionSummary()
             }
             return "Done reading — open or drop a second file to compare"
         }

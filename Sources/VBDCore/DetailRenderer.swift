@@ -1,8 +1,16 @@
 import Foundation
 
-private let detailRedR = 230.0 / 255.0
-private let detailRedG = 35.0 / 255.0
-private let detailRedB = 35.0 / 255.0
+// Changed and additional regions are marked with luminance-preserving tints:
+// the red channel of the gray pattern is kept, while green/blue are scaled.
+// Dark peaks stay dark and light areas become red/blue tinted, so the
+// byte-distribution pattern remains visible underneath the overlay.
+// Bright red is reserved for errors elsewhere.
+private let detailChangedR = 1.00
+private let detailChangedG = 0.28
+private let detailChangedB = 0.25
+private let detailAdditionalR = 0.55
+private let detailAdditionalG = 0.72
+private let detailAdditionalB = 1.00
 
 
 public struct DetailSignature: Equatable, Sendable {
@@ -15,9 +23,15 @@ public struct DetailSignature: Equatable, Sendable {
     public let paneWidth: Int
     public let height: Int
     public let showDiff: Bool
+    /// Background used where no file bytes cover a pixel (adapts to the
+    /// system light/dark appearance).
+    public let backgroundRed: UInt8
+    public let backgroundGreen: UInt8
+    public let backgroundBlue: UInt8
 
     public init(leftID: UUID?, rightID: UUID?, leftSize: Int64, rightSize: Int64,
-                scrollByte: Int64, bytesPerPixel: Double, paneWidth: Int, height: Int, showDiff: Bool) {
+                scrollByte: Int64, bytesPerPixel: Double, paneWidth: Int, height: Int, showDiff: Bool,
+                backgroundRed: UInt8 = 248, backgroundGreen: UInt8 = 248, backgroundBlue: UInt8 = 250) {
         self.leftID = leftID
         self.rightID = rightID
         self.leftSize = leftSize
@@ -27,6 +41,9 @@ public struct DetailSignature: Equatable, Sendable {
         self.paneWidth = paneWidth
         self.height = height
         self.showDiff = showDiff
+        self.backgroundRed = backgroundRed
+        self.backgroundGreen = backgroundGreen
+        self.backgroundBlue = backgroundBlue
     }
 }
 
@@ -35,12 +52,19 @@ public struct DetailRequest {
     public let signature: DetailSignature
     public let left: FileSession?
     public let right: FileSession?
+    /// A single-pane renderer can request just its own pane; the other
+    /// pixel buffer is returned empty.
+    public let renderLeft: Bool
+    public let renderRight: Bool
 
-    public init(generation: Int, signature: DetailSignature, left: FileSession?, right: FileSession?) {
+    public init(generation: Int, signature: DetailSignature, left: FileSession?, right: FileSession?,
+                renderLeft: Bool = true, renderRight: Bool = true) {
         self.generation = generation
         self.signature = signature
         self.left = left
         self.right = right
+        self.renderLeft = renderLeft
+        self.renderRight = renderRight
     }
 }
 
@@ -71,16 +95,18 @@ public let brightnessLookup: [Float] = (0...65535).map { n in
 /// single byte visible as a dark dot in its column.
 ///
 /// Differences are found by comparing the actual bytes of the two files at the
-/// same world offsets (a missing byte on the shorter side counts as a
-/// difference). Opacity follows the same rule as the overview: one differing
-/// byte out of a line gets 30 %, all differing gets 85 %.
+/// same world offsets. Changed bytes use muted red at 26–78 % opacity;
+/// additional bytes (present only in the longer file) use muted blue at a
+/// much lighter 12–32 % opacity so extra regions stay subtle.
 public func renderDetail(_ request: DetailRequest) -> DetailResult {
     let signature = request.signature
     let width = max(1, signature.paneWidth)
     let height = max(1, signature.height)
     let pixelCount = width * height * 4
-    var leftPixels = [UInt8](repeating: 0, count: pixelCount)
-    var rightPixels = [UInt8](repeating: 0, count: pixelCount)
+    let renderLeft = request.renderLeft
+    let renderRight = request.renderRight
+    var leftPixels = renderLeft ? [UInt8](repeating: 0, count: pixelCount) : []
+    var rightPixels = renderRight ? [UInt8](repeating: 0, count: pixelCount) : []
 
     let leftMap = request.left?.mappedBytes()
     let rightMap = request.right?.mappedBytes()
@@ -117,8 +143,8 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
 
     leftPixels.withUnsafeMutableBufferPointer { leftBuffer in
         rightPixels.withUnsafeMutableBufferPointer { rightBuffer in
-            let leftOut = leftBuffer.baseAddress!
-            let rightOut = rightBuffer.baseAddress!
+            let leftOut = leftBuffer.baseAddress
+            let rightOut = rightBuffer.baseAddress
             let rowBytes = width * 4
             let lut = brightnessLookup
 
@@ -126,8 +152,10 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                 let rowOffset = y * rowBytes
                 var validLeftLen = 0
                 var validRightLen = 0
-                var diffLeft = 0
-                var diffRight = 0
+                var changedLeft = 0
+                var changedRight = 0
+                var additionalLeft = 0
+                var additionalRight = 0
 
                 if subByte {
                     let index = scroll + Int64(floor(Double(y) * bpp))
@@ -145,19 +173,19 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                     }
                     if leftValid {
                         validLeftLen = 1
-                        histL[Int(leftByte)] = 1
+                        if renderLeft { histL[Int(leftByte)] = 1 }
                     }
                     if rightValid {
                         validRightLen = 1
-                        histR[Int(rightByte)] = 1
+                        if renderRight { histR[Int(rightByte)] = 1 }
                     }
                     if showDiff {
                         if leftValid && rightValid {
-                            if leftByte != rightByte { diffLeft = 1; diffRight = 1 }
+                            if leftByte != rightByte { changedLeft = 1; changedRight = 1 }
                         } else if leftValid {
-                            diffLeft = 1
+                            additionalLeft = 1
                         } else if rightValid {
-                            diffRight = 1
+                            additionalRight = 1
                         }
                     }
                 } else {
@@ -174,7 +202,7 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                     if hasLeft { validLeftLen = Int(le - ls) }
                     if hasRight { validRightLen = Int(re - rs) }
 
-                    if hasLeft, let base = leftBase {
+                    if renderLeft, hasLeft, let base = leftBase {
                         var i = Int(ls)
                         let e = Int(le)
                         while i < e {
@@ -182,7 +210,7 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                             i += 1
                         }
                     }
-                    if hasRight, let base = rightBase {
+                    if renderRight, hasRight, let base = rightBase {
                         var i = Int(rs)
                         let e = Int(re)
                         while i < e {
@@ -202,38 +230,52 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                                 if lb[o] != rb[o] { mismatches += 1 }
                                 o += 1
                             }
-                            diffLeft += mismatches
-                            diffRight += mismatches
+                            changedLeft += mismatches
+                            changedRight += mismatches
                             let overlapLen = Int(ovEnd - ovStart)
-                            diffLeft += max(0, validLeftLen - overlapLen)
-                            diffRight += max(0, validRightLen - overlapLen)
+                            additionalLeft += max(0, validLeftLen - overlapLen)
+                            additionalRight += max(0, validRightLen - overlapLen)
                         } else {
-                            diffLeft += validLeftLen
-                            diffRight += validRightLen
+                            // Bytes that exist on only one side are additional
+                            // data, not a changed byte pair.
+                            additionalLeft += validLeftLen
+                            additionalRight += validRightLen
                         }
                     }
                 }
 
-                writeDetailRow(destination: leftOut + rowOffset,
-                               hist: histL,
-                               validLen: validLeftLen,
-                               diffCount: diffLeft,
-                               showDiff: showDiff,
-                               width: width,
-                               binStart: binStart,
-                               binEnd: binEnd,
-                               binBrightness: binBrightness,
-                               lut: lut)
-                writeDetailRow(destination: rightOut + rowOffset,
-                               hist: histR,
-                               validLen: validRightLen,
-                               diffCount: diffRight,
-                               showDiff: showDiff,
-                               width: width,
-                               binStart: binStart,
-                               binEnd: binEnd,
-                               binBrightness: binBrightness,
-                               lut: lut)
+                if renderLeft, let leftOut = leftOut {
+                    writeDetailRow(destination: leftOut + rowOffset,
+                                   hist: histL,
+                                   validLen: validLeftLen,
+                                   changedCount: changedLeft,
+                                   additionalCount: additionalLeft,
+                                   showDiff: showDiff,
+                                   width: width,
+                                   binStart: binStart,
+                                   binEnd: binEnd,
+                                   binBrightness: binBrightness,
+                                   lut: lut,
+                                   backgroundRed: signature.backgroundRed,
+                                   backgroundGreen: signature.backgroundGreen,
+                                   backgroundBlue: signature.backgroundBlue)
+                }
+                if renderRight, let rightOut = rightOut {
+                    writeDetailRow(destination: rightOut + rowOffset,
+                                   hist: histR,
+                                   validLen: validRightLen,
+                                   changedCount: changedRight,
+                                   additionalCount: additionalRight,
+                                   showDiff: showDiff,
+                                   width: width,
+                                   binStart: binStart,
+                                   binEnd: binEnd,
+                                   binBrightness: binBrightness,
+                                   lut: lut,
+                                   backgroundRed: signature.backgroundRed,
+                                   backgroundGreen: signature.backgroundGreen,
+                                   backgroundBlue: signature.backgroundBlue)
+                }
 
                 // Zero only after both rows were written (by then every bin was consumed).
                 memset(histL, 0, 256 * MemoryLayout<UInt32>.stride)
@@ -250,22 +292,43 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                         rightPixels: rightPixels)
 }
 
+private func opacityFor(count: Int, validLen: Int) -> Float {
+    guard count > 0 else { return 0 }
+    if validLen <= 1 { return 0.26 }
+    let c = Float(count)
+    let k = Float(validLen)
+    return min(0.78, 0.26 + 0.52 * max(0, (c - 1) / (k - 1)))
+}
+
+/// Additional data is intentionally much more transparent than changed data.
+private func additionalOpacityFor(count: Int, validLen: Int) -> Float {
+    guard count > 0 else { return 0 }
+    if validLen <= 1 { return 0.12 }
+    let c = Float(count)
+    let k = Float(validLen)
+    return min(0.32, 0.12 + 0.20 * max(0, (c - 1) / (k - 1)))
+}
+
 private func writeDetailRow(destination: UnsafeMutablePointer<UInt8>,
                             hist: UnsafeMutablePointer<UInt32>,
                             validLen: Int,
-                            diffCount: Int,
+                            changedCount: Int,
+                            additionalCount: Int,
                             showDiff: Bool,
                             width: Int,
                             binStart: [Int],
                             binEnd: [Int],
                             binBrightness: UnsafeMutablePointer<Float>,
-                            lut: [Float]) {
+                            lut: [Float],
+                            backgroundRed: UInt8,
+                            backgroundGreen: UInt8,
+                            backgroundBlue: UInt8) {
     if validLen <= 0 {
         var p = destination
         for _ in 0..<width {
-            p[0] = 248
-            p[1] = 248
-            p[2] = 250
+            p[0] = backgroundRed
+            p[1] = backgroundGreen
+            p[2] = backgroundBlue
             p[3] = 255
             p += 4
         }
@@ -284,23 +347,19 @@ private func writeDetailRow(destination: UnsafeMutablePointer<UInt8>,
         }
     }
 
-    var opacity: Float = 0
-    if showDiff && diffCount > 0 {
-        if validLen <= 1 {
-            opacity = 0.30
-        } else {
-            let c = Float(diffCount)
-            let k = Float(validLen)
-            opacity = min(0.85, 0.30 + 0.55 * max(0, (c - 1) / (k - 1)))
-        }
-    }
+    let additionalOpacity: Float = showDiff ? additionalOpacityFor(count: additionalCount, validLen: validLen) : 0
+    let changedOpacity: Float = showDiff ? opacityFor(count: changedCount, validLen: validLen) : 0
 
     var p = destination
-    if opacity > 0 {
-        let keep = 1.0 - opacity
-        let r = Float(detailRedR) * 255.0 * opacity
-        let g = Float(detailRedG) * 255.0 * opacity
-        let b = Float(detailRedB) * 255.0 * opacity
+    if additionalOpacity > 0 || changedOpacity > 0 {
+        // Blend toward a tinted copy of the gray value rather than toward a
+        // flat color, preserving local contrast and the distribution pattern.
+        let addR = 1.0 - additionalOpacity * (1.0 - Float(detailAdditionalR))
+        let addG = 1.0 - additionalOpacity * (1.0 - Float(detailAdditionalG))
+        let addB = 1.0 - additionalOpacity * (1.0 - Float(detailAdditionalB))
+        let chR = 1.0 - changedOpacity * (1.0 - Float(detailChangedR))
+        let chG = 1.0 - changedOpacity * (1.0 - Float(detailChangedG))
+        let chB = 1.0 - changedOpacity * (1.0 - Float(detailChangedB))
         for px in 0..<width {
             let start = binStart[px]
             let end = binEnd[px]
@@ -310,10 +369,10 @@ private func writeDetailRow(destination: UnsafeMutablePointer<UInt8>,
                 sum += binBrightness[i]
                 i += 1
             }
-            let avg = sum / Float(end - start)
-            let rr = avg * keep + r
-            let gg = avg * keep + g
-            let bb = avg * keep + b
+            let grey = sum / Float(end - start)
+            let rr = grey * addR * chR
+            let gg = grey * addG * chG
+            let bb = grey * addB * chB
             p[0] = UInt8(max(0, min(255, Int(rr.rounded()))))
             p[1] = UInt8(max(0, min(255, Int(gg.rounded()))))
             p[2] = UInt8(max(0, min(255, Int(bb.rounded()))))
