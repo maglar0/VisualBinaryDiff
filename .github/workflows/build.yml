@@ -11,8 +11,8 @@ permissions:
 
 jobs:
   build:
-    name: Test and build app (macOS arm64)
-    runs-on: macos-15
+    name: Test and build app (Apple Silicon)
+    runs-on: macos-15-intel
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -23,8 +23,11 @@ jobs:
       - name: Run tests
         run: swift test
 
-      - name: Build release app bundle
-        run: ./scripts/build_app.sh release
+      - name: Build release app bundle (arm64)
+        run: VBD_TRIPLE=arm64-apple-macosx14.0 ./scripts/build_app.sh release
+
+      - name: Verify app architecture
+        run: lipo -archs VisualBinaryDiff.app/Contents/MacOS/VisualBinaryDiff | grep -q arm64
 
       - name: Zip app bundle
         run: ditto -c -k --keepParent VisualBinaryDiff.app VisualBinaryDiff-macOS-arm64.zip

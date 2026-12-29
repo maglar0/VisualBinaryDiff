@@ -13,8 +13,15 @@ export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$ROOT/.build/clang-ca
 export SWIFT_MODULE_CACHE_PATH="${SWIFT_MODULE_CACHE_PATH:-$ROOT/.build/swift-cache}"
 export TMPDIR="$ROOT/.build/tmp"
 
-swift build --disable-sandbox -c "$CONFIG"
-BIN_DIR="$(swift build --disable-sandbox -c "$CONFIG" --show-bin-path)"
+if [ -n "${VBD_TRIPLE:-}" ]; then
+    # Optional cross-compilation (used by CI to build an Apple Silicon app
+    # from an Intel macOS runner).
+    swift build --disable-sandbox -c "$CONFIG" --triple "$VBD_TRIPLE"
+    BIN_DIR="$(swift build --disable-sandbox -c "$CONFIG" --triple "$VBD_TRIPLE" --show-bin-path)"
+else
+    swift build --disable-sandbox -c "$CONFIG"
+    BIN_DIR="$(swift build --disable-sandbox -c "$CONFIG" --show-bin-path)"
+fi
 APP="$ROOT/VisualBinaryDiff.app"
 
 rm -rf "$APP"
