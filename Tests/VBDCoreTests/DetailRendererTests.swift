@@ -178,3 +178,92 @@ final class DetailRendererTests: XCTestCase {
         XCTAssertGreaterThan(extraBg.g, extraBg.r)
     }
 }
+
+extension DetailRendererTests {
+    func testContentMarginsAndExtendedRedIndicators() throws {
+        let leftBytes: [UInt8] = [0, 1, 2, 3, 4, 5, 6, 7]
+        let rightBytes: [UInt8] = [9, 1, 2, 3, 4, 5, 6, 7]
+        let leftURL = try makeFile(leftBytes, name: "margin_left.bin")
+        let rightURL = try makeFile(rightBytes, name: "margin_right.bin")
+        let reader = ReadCoordinator()
+        let left = try FileSession(url: leftURL, slot: 0, coordinator: reader)
+        let right = try FileSession(url: rightURL, slot: 1, coordinator: reader)
+        XCTAssertTrue(left.waitUntilFinished(timeout: 10))
+        XCTAssertTrue(right.waitUntilFinished(timeout: 10))
+
+        let width = 300
+        let height = 10
+        let marginX = 30
+        let marginY = 1
+        let inset = 5
+        let signature = DetailSignature(leftID: left.id,
+                                        rightID: right.id,
+                                        leftSize: Int64(leftBytes.count),
+                                        rightSize: Int64(rightBytes.count),
+                                        scrollByte: 0,
+                                        bytesPerPixel: 1.0,
+                                        paneWidth: width,
+                                        height: height,
+                                        showDiff: true,
+                                        contentMarginX: marginX,
+                                        contentMarginY: marginY,
+                                        indicatorInset: inset,
+                                        marginBackgroundRed: 10,
+                                        marginBackgroundGreen: 20,
+                                        marginBackgroundBlue: 30)
+        let result = renderDetail(DetailRequest(generation: 1, signature: signature, left: left, right: right))
+        let indicator = (r: 217, g: 64, b: 64)
+
+        // The content is inset: the outer left strip is background, and the
+        // red marker starts after the outer gap.
+        let topLeftGap = pixel(result.leftPixels, width: width, x: 0, y: 0)
+        XCTAssertEqual(topLeftGap.r, 10)
+        XCTAssertEqual(topLeftGap.g, 20)
+        XCTAssertEqual(topLeftGap.b, 30)
+
+        // Row 0 is the top margin just above a changed first content row, so
+        // the marker extends up one pixel line and spans the whole indicator.
+        for x in [inset, marginX, width / 2, width - marginX, width - inset - 1] {
+            let p = pixel(result.leftPixels, width: width, x: x, y: 0)
+            XCTAssertEqual(p.r, indicator.r)
+            XCTAssertEqual(p.g, indicator.g)
+            XCTAssertEqual(p.b, indicator.b)
+            XCTAssertEqual(p.a, 255)
+        }
+        XCTAssertEqual(pixel(result.leftPixels, width: width, x: inset - 1, y: 0).r, 10)
+        XCTAssertEqual(pixel(result.leftPixels, width: width, x: width - inset, y: 0).r, 10)
+
+        // Actual changed content row (screen y=1): content is red-tinted and
+        // the left/right margins carry the solid red marker.
+        let actualMargin = pixel(result.leftPixels, width: width, x: 10, y: marginY)
+        XCTAssertEqual(actualMargin.r, indicator.r)
+        XCTAssertEqual(actualMargin.g, indicator.g)
+        XCTAssertEqual(actualMargin.b, indicator.b)
+        let actualRightMargin = pixel(result.rightPixels, width: width, x: width - 10, y: marginY)
+        XCTAssertEqual(actualRightMargin.r, indicator.r)
+        XCTAssertEqual(actualRightMargin.g, indicator.g)
+        let changedBg = pixel(result.leftPixels, width: width,
+                              x: marginX + pixelForBin(40, width: width - 2 * marginX), y: marginY)
+        XCTAssertGreaterThan(changedBg.r, changedBg.g)
+        XCTAssertGreaterThan(changedBg.r, changedBg.b)
+
+        // The next content line is not changed inside the content area, but
+        // its margin marker is extended one line down from the red run.
+        let extendedMargin = pixel(result.leftPixels, width: width, x: 10, y: marginY + 1)
+        XCTAssertEqual(extendedMargin.r, indicator.r)
+        XCTAssertEqual(extendedMargin.g, indicator.g)
+        XCTAssertEqual(extendedMargin.b, indicator.b)
+        let normalContent = pixel(result.leftPixels, width: width,
+                                  x: marginX + pixelForBin(40, width: width - 2 * marginX), y: marginY + 1)
+        XCTAssertEqual(normalContent.r, 230)
+        XCTAssertEqual(normalContent.g, 230)
+        XCTAssertEqual(normalContent.b, 230)
+
+        // Two content lines away from the change there is no marker in the
+        // margin; it is plain margin background again.
+        let farMargin = pixel(result.leftPixels, width: width, x: 10, y: marginY + 2)
+        XCTAssertEqual(farMargin.r, 10)
+        XCTAssertEqual(farMargin.g, 20)
+        XCTAssertEqual(farMargin.b, 30)
+    }
+}

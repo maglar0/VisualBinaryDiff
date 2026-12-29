@@ -22,6 +22,9 @@ struct PaneUniforms {
     var contentInset: Float = 0
     var backgroundColor: SIMD4<Float> = SIMD4<Float>(248.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0, 1.0)
     var gapColor: SIMD4<Float> = SIMD4<Float>(236.0 / 255.0, 236.0 / 255.0, 240.0 / 255.0, 1.0)
+    var contentMarginX: Float = 0
+    var contentMarginY: Float = 0
+    var indicatorInset: Float = 0
 }
 
 struct LevelMeta {
@@ -353,7 +356,19 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let drawableWidth = Int(view.drawableSize.width)
         let drawableHeight = Int(view.drawableSize.height)
         guard drawableWidth > 0, drawableHeight > 0 else { return }
-        coordinator.updateCanvas(width: drawableWidth, height: drawableHeight)
+
+        let scale = view.bounds.width > 0 ? Double(drawableWidth) / Double(view.bounds.width) : 2.0
+        let singlePane = onlySide != nil
+        let gapPx = max(1, Int((12.0 * scale).rounded()))
+        let paneWidth = singlePane ? drawableWidth : max(1, (drawableWidth - gapPx) / 2)
+        let marginX = min(max(0, Int((Double(LayoutMetrics.contentMarginX) * scale).rounded())),
+                          max(0, (paneWidth - 1) / 2))
+        let marginY = min(max(0, Int((Double(LayoutMetrics.contentMarginY) * scale).rounded())),
+                          max(0, (drawableHeight - 1) / 2))
+        let indicatorInset = max(0, Int((Double(LayoutMetrics.indicatorInset) * scale).rounded()))
+        let contentHeight = max(1, drawableHeight - 2 * marginY)
+        // Zoom is relative to the content area height, not the full column.
+        coordinator.updateCanvas(width: paneWidth, height: contentHeight)
 
         // Follow the system light/dark appearance for the canvas chrome. The
         // heat-map data colors themselves stay unchanged.
@@ -376,15 +391,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         syncBindings()
         let knownBlocks = syncDiff()
 
-        let scale = view.bounds.width > 0 ? Double(drawableWidth) / Double(view.bounds.width) : 2.0
-        let singlePane = onlySide != nil
-        let gapPx = max(1, Int((12.0 * scale).rounded()))
-        let paneWidth = singlePane ? drawableWidth : max(1, (drawableWidth - gapPx) / 2)
-
         let maxSize = coordinator.maxSize
         let zoom = coordinator.zoom
         let bytesPerPixel: Double = maxSize > 0
-            ? Double(maxSize) / (Double(drawableHeight) * zoom)
+            ? Double(maxSize) / (Double(contentHeight) * zoom)
             : Double.greatestFiniteMagnitude
         // Byte-level rendering memory-maps and reads the actual files. Do not
         // run it while any file is still being read: on a slow external disk
@@ -410,6 +420,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                           maxSize: maxSize,
                           bytesPerPixel: bytesPerPixel,
                           background: paneBackground,
+                          marginBackground: gapColor,
+                          contentMarginX: marginX,
+                          contentMarginY: marginY,
+                          indicatorInset: indicatorInset,
                           renderLeft: onlySide == nil || onlySide == .left,
                           renderRight: onlySide == nil || onlySide == .right)
         } else if detailSignature != nil {
@@ -448,6 +462,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             uniforms.contentInset = 0
             uniforms.backgroundColor = paneBackground
             uniforms.gapColor = gapColor
+            uniforms.contentMarginX = Float(marginX)
+            uniforms.contentMarginY = Float(marginY)
+            uniforms.indicatorInset = Float(indicatorInset)
 
             if detailMode {
                 encoder.setRenderPipelineState(detailPipeline)
@@ -510,14 +527,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                maxSize: Int64,
                                bytesPerPixel: Double,
                                background: SIMD4<Float>,
+                               marginBackground: SIMD4<Float>,
+                               contentMarginX: Int,
+                               contentMarginY: Int,
+                               indicatorInset: Int,
                                renderLeft: Bool,
                                renderRight: Bool) {
         let left = coordinator.left
         let right = coordinator.right
         let scrollInt = max(0, Int64(coordinator.scrollByte.rounded()))
-        let bgR = UInt8(clamping: Int((background.x * 255.0).rounded()))
-        let bgG = UInt8(clamping: Int((background.y * 255.0).rounded()))
-        let bgB = UInt8(clamping: Int((background.z * 255.0).rounded()))
+        func byte(_ value: Float) -> UInt8 {
+            UInt8(clamping: Int((value * 255.0).rounded()))
+        }
         let signature = DetailSignature(leftID: left?.id,
                                         rightID: right?.id,
                                         leftSize: left?.size ?? 0,
@@ -527,9 +548,15 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                         paneWidth: paneWidth,
                                         height: height,
                                         showDiff: left != nil && right != nil,
-                                        backgroundRed: bgR,
-                                        backgroundGreen: bgG,
-                                        backgroundBlue: bgB)
+                                        backgroundRed: byte(background.x),
+                                        backgroundGreen: byte(background.y),
+                                        backgroundBlue: byte(background.z),
+                                        contentMarginX: contentMarginX,
+                                        contentMarginY: contentMarginY,
+                                        indicatorInset: indicatorInset,
+                                        marginBackgroundRed: byte(marginBackground.x),
+                                        marginBackgroundGreen: byte(marginBackground.y),
+                                        marginBackgroundBlue: byte(marginBackground.z))
         guard signature != detailSignature else { return }
         detailSignature = signature
         detailGeneration += 1
@@ -627,6 +654,9 @@ enum ShaderSource {
         float contentInset;
         float4 backgroundColor;
         float4 gapColor;
+        float contentMarginX;
+        float contentMarginY;
+        float indicatorInset;
     };
 
     struct LevelMeta {
@@ -664,6 +694,56 @@ enum ShaderSource {
         return o;
     }
 
+    // Changed-block weight for one content row (no histogram data needed).
+    float changedWeightForRow(uint rowY,
+                              constant PaneUniforms &u,
+                              device const uint *diffPrefix) {
+        if (u.hasFile == 0 || u.totalBlocks == 0 || u.maxLevel < 0 || u.hasDiff == 0) {
+            return 0.0;
+        }
+        float rowoff0 = float(rowY) * u.bytesPerPixel;
+        float rowoff1 = float(rowY + 1u) * u.bytesPerPixel;
+        ulong rowStart = u.startByte + ulong(rowoff0);
+        ulong rowEnd = u.startByte + ulong(rowoff1);
+        if (rowEnd <= rowStart) rowEnd = rowStart + 1ul;
+        ulong limit = min(u.availableBytes, u.fileSize);
+        ulong rs = rowStart;
+        ulong re = min(rowEnd, limit);
+        if (rs >= re) return 0.0;
+        float changed = 0.0;
+        ulong firstBlock = rs >> 16;
+        ulong lastBlock = (re - 1ul) >> 16;
+        if (firstBlock == lastBlock) {
+            if (firstBlock < u.knownBlocks) {
+                uint d = diffPrefix[firstBlock + 1ul] - diffPrefix[firstBlock];
+                changed += float(d) * (float(re - rs) / 65536.0);
+            }
+        } else {
+            if (firstBlock < u.knownBlocks) {
+                uint d = diffPrefix[firstBlock + 1ul] - diffPrefix[firstBlock];
+                changed += float(d) * (float(((firstBlock + 1ul) << 16) - rs) / 65536.0);
+            }
+            if (lastBlock < u.knownBlocks) {
+                uint d = diffPrefix[lastBlock + 1ul] - diffPrefix[lastBlock];
+                changed += float(d) * (float(re - (lastBlock << 16)) / 65536.0);
+            }
+            ulong da = firstBlock + 1ul;
+            ulong db = min(lastBlock, u.knownBlocks);
+            if (db > da) {
+                changed += float(diffPrefix[db] - diffPrefix[da]);
+            }
+        }
+        return changed;
+    }
+
+    bool rowHasChanged(int rowIndex,
+                       int contentHeight,
+                       constant PaneUniforms &u,
+                       device const uint *diffPrefix) {
+        if (rowIndex < 0 || rowIndex >= contentHeight) return false;
+        return changedWeightForRow(uint(rowIndex), u, diffPrefix) > 1e-5;
+    }
+
     fragment float4 overviewFragment(VOut in [[stage_in]],
                                      constant PaneUniforms &u [[buffer(0)]],
                                      device const uchar *counts [[buffer(1)]],
@@ -672,17 +752,54 @@ enum ShaderSource {
                                      device const uint *additionalPrefix [[buffer(4)]]) {
         const float3 bg = u.backgroundColor.rgb;
         const float3 gap = u.gapColor.rgb;
+        const float3 indicatorColor = float3(0.85, 0.25, 0.25);
         float2 local = in.uv * u.paneSize;
         if (roundedPaneDistance(local, u.paneSize, u.cornerRadius, u.contentInset) > 0.0) {
             return float4(gap, 1.0);
         }
-        if (u.hasFile == 0 || u.totalBlocks == 0 || u.maxLevel < 0) {
+        float2 contentMin = float2(u.contentMarginX, u.contentMarginY);
+        float2 contentMax = u.paneSize - contentMin;
+        float contentW = max(1.0, contentMax.x - contentMin.x);
+        float contentH = max(1.0, contentMax.y - contentMin.y);
+        int contentHeightInt = max(1, int(contentH));
+        bool hasFile = !(u.hasFile == 0 || u.totalBlocks == 0 || u.maxLevel < 0);
+        bool insideContent = local.x >= contentMin.x && local.x < contentMax.x
+                          && local.y >= contentMin.y && local.y < contentMax.y;
+
+        bool indicatorRow = false;
+        bool indicatorFull = false;
+        if (hasFile) {
+            if (local.y >= contentMin.y && local.y < contentMax.y) {
+                int cy = int(floor(local.y - contentMin.y));
+                indicatorRow = rowHasChanged(cy - 1, contentHeightInt, u, diffPrefix)
+                            || rowHasChanged(cy, contentHeightInt, u, diffPrefix)
+                            || rowHasChanged(cy + 1, contentHeightInt, u, diffPrefix);
+            } else if (local.y >= contentMin.y - 1.0 && local.y < contentMin.y) {
+                indicatorRow = rowHasChanged(0, contentHeightInt, u, diffPrefix);
+                indicatorFull = indicatorRow;
+            } else if (local.y >= contentMax.y && local.y < contentMax.y + 1.0) {
+                indicatorRow = rowHasChanged(contentHeightInt - 1, contentHeightInt, u, diffPrefix);
+                indicatorFull = indicatorRow;
+            }
+        }
+        if (!insideContent) {
+            float spanStart = u.indicatorInset;
+            float spanEnd = u.paneSize.x - u.indicatorInset;
+            bool inSpanX = local.x >= spanStart && local.x < spanEnd;
+            bool inMarginX = local.x < contentMin.x || local.x >= contentMax.x;
+            if (indicatorRow && inSpanX && (indicatorFull || inMarginX)) {
+                return float4(indicatorColor, 1.0);
+            }
+            return float4(gap, 1.0);
+        }
+        if (!hasFile) {
             return float4(bg, 1.0);
         }
-        uint paneW = max(1u, uint(u.paneSize.x));
-        uint paneH = max(1u, uint(u.paneSize.y));
-        uint px = min(uint(max(local.x, 0.0)), paneW - 1u);
-        uint y = min(uint(max(local.y, 0.0)), paneH - 1u);
+        float2 cl = local - contentMin;
+        uint paneW = max(1u, uint(contentW));
+        uint paneH = max(1u, uint(contentH));
+        uint px = min(uint(max(cl.x, 0.0)), paneW - 1u);
+        uint y = min(uint(max(cl.y, 0.0)), paneH - 1u);
         uint bin = min(255u, (px * 256u) / paneW);
 
         float rowoff0 = float(y) * u.bytesPerPixel;

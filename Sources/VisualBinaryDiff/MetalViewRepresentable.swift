@@ -3,6 +3,16 @@ import MetalKit
 import SwiftUI
 import VBDCore
 
+/// Layout metrics shared by the Metal views and gestures (in points).
+enum LayoutMetrics {
+    /// Margin around the actual heatmap content inside each column.
+    static let contentMarginX: CGFloat = 18
+    static let contentMarginY: CGFloat = 14
+    /// Red change markers extend into the margins but stop short of the column
+    /// edges by this much.
+    static let indicatorInset: CGFloat = 5
+}
+
 final class InteractiveMTKView: MTKView {
     var handleScroll: ((_ deltaY: Double, _ precise: Bool, _ zoomModifier: Bool, _ anchorFraction: Double) -> Void)?
     var handleMagnify: ((_ magnification: Double, _ anchorFraction: Double) -> Void)?
@@ -26,7 +36,9 @@ final class InteractiveMTKView: MTKView {
         let point = convert(event.locationInWindow, from: nil)
         guard bounds.height > 0 else { return 0.5 }
         let yTop = bounds.height - point.y
-        return Double(yTop / bounds.height)
+        let contentTop = LayoutMetrics.contentMarginY
+        let contentHeight = max(1, bounds.height - 2 * contentTop)
+        return Double(min(max((yTop - contentTop) / contentHeight, 0), 1))
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -123,7 +135,7 @@ struct MetalViewRepresentable: NSViewRepresentable {
                 guard coordinator.maxSize > 0 else { return }
                 let visible = Double(coordinator.maxSize) / coordinator.zoom
                 let points = precise ? deltaY : deltaY * 12.0
-                let height = max(1.0, Double(view.bounds.height))
+                let height = max(1.0, Double(view.bounds.height - 2 * LayoutMetrics.contentMarginY))
                 coordinator.pan(byByteDelta: -points * visible / height)
             }
         }

@@ -11,6 +11,10 @@ private let detailChangedB = 0.25
 private let detailAdditionalR = 0.55
 private let detailAdditionalG = 0.72
 private let detailAdditionalB = 1.00
+// Solid muted-red markers drawn in the margins beside changed lines.
+private let detailIndicatorR: UInt8 = 217
+private let detailIndicatorG: UInt8 = 64
+private let detailIndicatorB: UInt8 = 64
 
 
 public struct DetailSignature: Equatable, Sendable {
@@ -28,10 +32,21 @@ public struct DetailSignature: Equatable, Sendable {
     public let backgroundRed: UInt8
     public let backgroundGreen: UInt8
     public let backgroundBlue: UInt8
+    /// Margin around the heatmap content, in pixels, and the outer gap left by
+    /// the red margin markers.
+    public let contentMarginX: Int
+    public let contentMarginY: Int
+    public let indicatorInset: Int
+    /// Color outside the content rectangle (normally the window background).
+    public let marginBackgroundRed: UInt8
+    public let marginBackgroundGreen: UInt8
+    public let marginBackgroundBlue: UInt8
 
     public init(leftID: UUID?, rightID: UUID?, leftSize: Int64, rightSize: Int64,
                 scrollByte: Int64, bytesPerPixel: Double, paneWidth: Int, height: Int, showDiff: Bool,
-                backgroundRed: UInt8 = 248, backgroundGreen: UInt8 = 248, backgroundBlue: UInt8 = 250) {
+                backgroundRed: UInt8 = 248, backgroundGreen: UInt8 = 248, backgroundBlue: UInt8 = 250,
+                contentMarginX: Int = 0, contentMarginY: Int = 0, indicatorInset: Int = 0,
+                marginBackgroundRed: UInt8 = 248, marginBackgroundGreen: UInt8 = 248, marginBackgroundBlue: UInt8 = 250) {
         self.leftID = leftID
         self.rightID = rightID
         self.leftSize = leftSize
@@ -44,6 +59,12 @@ public struct DetailSignature: Equatable, Sendable {
         self.backgroundRed = backgroundRed
         self.backgroundGreen = backgroundGreen
         self.backgroundBlue = backgroundBlue
+        self.contentMarginX = contentMarginX
+        self.contentMarginY = contentMarginY
+        self.indicatorInset = indicatorInset
+        self.marginBackgroundRed = marginBackgroundRed
+        self.marginBackgroundGreen = marginBackgroundGreen
+        self.marginBackgroundBlue = marginBackgroundBlue
     }
 }
 
@@ -102,11 +123,41 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
     let signature = request.signature
     let width = max(1, signature.paneWidth)
     let height = max(1, signature.height)
+    let marginX = min(max(0, signature.contentMarginX), (width - 1) / 2)
+    let marginY = min(max(0, signature.contentMarginY), (height - 1) / 2)
+    let contentWidth = max(1, width - 2 * marginX)
+    let contentHeight = max(1, height - 2 * marginY)
     let pixelCount = width * height * 4
     let renderLeft = request.renderLeft
     let renderRight = request.renderRight
     var leftPixels = renderLeft ? [UInt8](repeating: 0, count: pixelCount) : []
     var rightPixels = renderRight ? [UInt8](repeating: 0, count: pixelCount) : []
+    var leftChangedRows = [Bool](repeating: false, count: contentHeight)
+    var rightChangedRows = [Bool](repeating: false, count: contentHeight)
+
+    func fillBackground(_ pixels: inout [UInt8], red: UInt8, green: UInt8, blue: UInt8) {
+        guard !pixels.isEmpty else { return }
+        let count = pixels.count / 4
+        pixels.withUnsafeMutableBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            var index = 0
+            for _ in 0..<count {
+                base[index] = red
+                base[index + 1] = green
+                base[index + 2] = blue
+                base[index + 3] = 255
+                index += 4
+            }
+        }
+    }
+    fillBackground(&leftPixels,
+                   red: signature.marginBackgroundRed,
+                   green: signature.marginBackgroundGreen,
+                   blue: signature.marginBackgroundBlue)
+    fillBackground(&rightPixels,
+                   red: signature.marginBackgroundRed,
+                   green: signature.marginBackgroundGreen,
+                   blue: signature.marginBackgroundBlue)
 
     let leftMap = request.left?.mappedBytes()
     let rightMap = request.right?.mappedBytes()
@@ -119,12 +170,12 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
     let showDiff = signature.showDiff
     let subByte = bpp < 1.0
 
-    // Precompute the byte-value bin range shown by each output pixel column.
-    var binStart = [Int](repeating: 0, count: width)
-    var binEnd = [Int](repeating: 0, count: width)
-    for px in 0..<width {
-        let s = (px * 256) / width
-        var e = ((px + 1) * 256) / width
+    // Precompute the byte-value bin range shown by each content pixel column.
+    var binStart = [Int](repeating: 0, count: contentWidth)
+    var binEnd = [Int](repeating: 0, count: contentWidth)
+    for px in 0..<contentWidth {
+        let s = (px * 256) / contentWidth
+        var e = ((px + 1) * 256) / contentWidth
         if e <= s { e = s + 1 }
         binStart[px] = min(255, s)
         binEnd[px] = min(256, e)
@@ -145,11 +196,11 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
         rightPixels.withUnsafeMutableBufferPointer { rightBuffer in
             let leftOut = leftBuffer.baseAddress
             let rightOut = rightBuffer.baseAddress
-            let rowBytes = width * 4
             let lut = brightnessLookup
 
-            for y in 0..<height {
-                let rowOffset = y * rowBytes
+            for y in 0..<contentHeight {
+                let screenY = marginY + y
+                let rowOffset = (screenY * width + marginX) * 4
                 var validLeftLen = 0
                 var validRightLen = 0
                 var changedLeft = 0
@@ -244,6 +295,12 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                     }
                 }
 
+                if renderLeft {
+                    leftChangedRows[y] = changedLeft > 0
+                }
+                if renderRight {
+                    rightChangedRows[y] = changedRight > 0
+                }
                 if renderLeft, let leftOut = leftOut {
                     writeDetailRow(destination: leftOut + rowOffset,
                                    hist: histL,
@@ -251,7 +308,7 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                                    changedCount: changedLeft,
                                    additionalCount: additionalLeft,
                                    showDiff: showDiff,
-                                   width: width,
+                                   width: contentWidth,
                                    binStart: binStart,
                                    binEnd: binEnd,
                                    binBrightness: binBrightness,
@@ -267,7 +324,7 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
                                    changedCount: changedRight,
                                    additionalCount: additionalRight,
                                    showDiff: showDiff,
-                                   width: width,
+                                   width: contentWidth,
                                    binStart: binStart,
                                    binEnd: binEnd,
                                    binBrightness: binBrightness,
@@ -283,6 +340,47 @@ public func renderDetail(_ request: DetailRequest) -> DetailResult {
             }
         }
     }
+
+    func drawIndicators(_ pixels: inout [UInt8], changedRows: [Bool]) {
+        guard !pixels.isEmpty, width > 0, height > 0 else { return }
+        let spanStart = min(max(signature.indicatorInset, 0), width)
+        let spanEnd = max(spanStart, width - max(signature.indicatorInset, 0))
+        let leftEnd = min(max(marginX, 0), width)
+        let rightStart = max(width - marginX, 0)
+        pixels.withUnsafeMutableBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            func fillRow(_ y: Int, _ x0: Int, _ x1: Int) {
+                let start = max(0, x0)
+                let end = min(width, x1)
+                guard y >= 0, y < height, end > start else { return }
+                var index = (y * width + start) * 4
+                for _ in start..<end {
+                    base[index] = detailIndicatorR
+                    base[index + 1] = detailIndicatorG
+                    base[index + 2] = detailIndicatorB
+                    base[index + 3] = 255
+                    index += 4
+                }
+            }
+            for cy in 0..<contentHeight {
+                let actual = changedRows[cy]
+                let previous = cy > 0 ? changedRows[cy - 1] : false
+                let next = cy + 1 < contentHeight ? changedRows[cy + 1] : false
+                guard actual || previous || next else { continue }
+                let y = marginY + cy
+                fillRow(y, spanStart, leftEnd)
+                fillRow(y, rightStart, spanEnd)
+            }
+            if contentHeight > 0 && changedRows[0] {
+                fillRow(marginY - 1, spanStart, spanEnd)
+            }
+            if contentHeight > 0 && changedRows[contentHeight - 1] {
+                fillRow(marginY + contentHeight, spanStart, spanEnd)
+            }
+        }
+    }
+    if renderLeft { drawIndicators(&leftPixels, changedRows: leftChangedRows) }
+    if renderRight { drawIndicators(&rightPixels, changedRows: rightChangedRows) }
 
     return DetailResult(generation: request.generation,
                         signature: signature,
