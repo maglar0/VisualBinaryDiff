@@ -1,3 +1,7 @@
+This was the initial spec for the program, but it has since been iterated on beyond it. Consider this a historical curiosity.
+
+---
+
 I want to create a program for visualizing diffs between binary files (usually big files, multi GiB, but it will also work for small files).
 
 The core idea is to show a graphical view of the byte distribution and mark in red where there are differences.

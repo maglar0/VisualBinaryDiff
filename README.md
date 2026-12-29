@@ -1,6 +1,12 @@
 # Visual Binary Diff
 
-A native macOS (Apple Silicon) visualizer for differences between binary files, including multi-GiB files. Each column shows a 256-column byte-value distribution heatmap of one file: matching data is neutral gray, changed data is muted red, and bytes that exist only in the larger file are blue. Bright red is reserved for errors. Zooming in switches from the compact block/superblock view to the actual bytes of the files.
+A native macOS visual diff for large binary files: two byte-distribution heatmaps, red changed lines, blue extra data, and zoom down to individual bytes.
+
+**Vibe Coded using DeepSeek Harness and the DeepSeek V4.1 Flash 1214 model.**
+
+> **Author's statement:** I promise that I did not insert any kind of malware or spyware into this program. However, I did not check or audit the generated code, and I cannot take responsibility for what the LLM did or for any bugs, security issues, or unintended behavior it may contain. Use at your own risk.
+
+![Visual Binary Diff screenshot](docs/screenshot_1.png)
 
 ## Build & run
 
@@ -27,7 +33,7 @@ swift test
 - **Compare with clipboard:** double-click a file’s SHA-256 hash. If the clipboard contains a 64-character hex SHA-256 (whitespace is ignored/removed), a small window shows the file hash and clipboard hash one over the other, coloring matching characters green and differing characters red (case-insensitive), with an **Identical** / **Different** status and an **OK** button.
 - **Native macOS behavior:** uses a native split view with a thin central divider, subtle horizontal separators, and flat edge-to-edge columns; follows the system light/dark appearance (including the canvas background and hash comparison window); uses a unified title bar/toolbar with labeled Open Left, Open Right, Swap, and Zoom to Fit actions; provides standard menu commands and shortcuts (⌘O, ⇧⌘O, ⇧⌘S, ⌘=, ⌘−, ⌘0); shows the file kind in each header; includes a Same/Changed/Additional legend in the quiet status bar; and remembers the main window’s frame across launches.
 - **Diff markers on Retina:** the actual heatmap content is inset slightly inside each column, leaving a margin around it. Changed lines are also marked by short solid-red bars in the left/right margins (stopping short of the column edges), and each run of consecutive changed lines is extended by one pixel line above and below in those outside-content margin bars. This makes small differences much easier to spot without affecting the data inside the content area.
-- **Reading state:** the column borders are grey while reading and switch to black when the full file hash and all blocks are ready (red on error). The canvas fills in incrementally, and the bottom status bar shows live read speeds (average of the last 10 seconds) and the overall state / differing block count. When both files finish, the status distinguishes identical files from the case where the smaller file matches every byte at the start of the larger file (the smaller file’s final partial block is compared byte-for-byte against the corresponding block in the larger file), reporting how many extra bytes the larger file has.
+- **Reading state:** the status bar shows **Reading…** with live per-file read speeds (average of the last 10 seconds) and switches to a **Done…** summary when everything is ready; errors appear in red. The map fills in incrementally as blocks become available. When both files finish, the status distinguishes identical files from the case where the smaller file matches every byte at the start of the larger file (the smaller file’s final partial block is compared byte-for-byte against the corresponding block in the larger file), reporting how many extra bytes the larger file has.
 
 ## Implementation notes
 
@@ -42,3 +48,9 @@ swift test
   - When a block covers more than one pixel line (`bytesPerPixel < 65536`), a byte-level renderer memory-maps the files, builds a per-pixel-line histogram from the actual bytes, compares bytes at the same offsets, and produces the pane texture (asynchronously for large visible ranges, coalescing stale requests). Matching bytes stay neutral gray, differing bytes get a luminance-preserving red tint (26–78 %), and bytes beyond the shorter file get a lighter blue tint (12–32 %), so the underlying dark/light pattern stays visible. At maximum zoom one pixel line is one byte.
   - The differing-block prefix map first checks equal aligned superblocks via their "hash of hashes" to skip runs of equal leaves, then falls back to truncated block hashes.
 - **Tests** cover store layout, aggregation including saturation, hashing, the concurrent pipeline, read coordination/alternation, zoom/pan clamping, and byte-level detail rendering.
+
+## License
+
+[The Unlicense](LICENSE) — this software is released into the public domain.
+
+Original specification: [docs/spec.txt](docs/spec.txt). The app has since been iterated on beyond it.
