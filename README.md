@@ -1,5 +1,7 @@
 # Visual Binary Diff
 
+[![Build](https://github.com/maglar0/VisualBinaryDiff/actions/workflows/build.yml/badge.svg)](https://github.com/maglar0/VisualBinaryDiff/actions/workflows/build.yml)
+
 A native macOS visual diff for large binary files: two byte-distribution heatmaps, red changed lines, blue extra data, and zoom down to individual bytes.
 
 **Vibe Coded using DeepSeek Harness and the DeepSeek V4.1 Flash 1214 model.**
